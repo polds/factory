@@ -252,13 +252,13 @@ type Agent struct {
 }
 
 // AppliedDefinition is one transaction. A missing runner fails the foreign key and leaves the previous definition.
-// FactoryID is used on insert when that id is not already a row.
+// SingleFactory refuses to insert a second factory name.
 type AppliedDefinition struct {
 	SchemaVersion    string
 	Alias            string
 	DefinitionSource string
 	GitSHA           string
-	FactoryID        string
+	SingleFactory    bool
 	SpecJSON         json.RawMessage
 	Agents           []DefinedAgent
 	Runners          []DefinedRunner

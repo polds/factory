@@ -70,9 +70,6 @@ func (s *Server) applyTree(ctx context.Context, tree *definition.Tree) (string, 
 }
 
 func (s *Server) applyTreeDir(ctx context.Context, tree *definition.Tree, dir string) (string, error) {
-	if err := s.refusePatSecondFactory(ctx, tree.Factory.Name); err != nil {
-		return "", err
-	}
 	if err := s.applyDefaultRates(tree); err != nil {
 		return "", err
 	}
@@ -81,8 +78,11 @@ func (s *Server) applyTreeDir(ctx context.Context, tree *definition.Tree, dir st
 	if err != nil {
 		return "", err
 	}
-	applied.FactoryID = soleFactorySecretID(s.cfg.FactorySecrets)
+	applied.SingleFactory = s.patMode()
 	id, err := s.store.ApplyDefinition(ctx, tree.Factory.Name, applied)
+	if errors.Is(err, store.ErrSecondFactory) {
+		return "", errors.New("server: FACTORY_GITHUB_TOKEN_MODE=pat refuses a second factory")
+	}
 	if err != nil {
 		return "", err
 	}
@@ -126,26 +126,9 @@ func (s *Server) applyTreeDir(ctx context.Context, tree *definition.Tree, dir st
 	return id, nil
 }
 
-func (s *Server) refusePatSecondFactory(ctx context.Context, name string) error {
+func (s *Server) patMode() bool {
 	mode := strings.ToLower(strings.TrimSpace(s.cfg.GitHubTokenMode))
-	if mode == "" {
-		mode = "pat"
-	}
-	if mode != "pat" || s.store == nil {
-		return nil
-	}
-	n, err := s.store.CountFactories(ctx)
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return nil
-	}
-	_, err = s.store.GetFactory(ctx, name)
-	if errors.Is(err, store.ErrNotFound) {
-		return errors.New("server: FACTORY_GITHUB_TOKEN_MODE=pat refuses a second factory")
-	}
-	return err
+	return mode == "" || mode == "pat"
 }
 
 func (s *Server) applyDefaultRates(tree *definition.Tree) error {
@@ -208,33 +191,33 @@ func (s *Server) bindBootstrapSecrets(factoryID string) {
 	if factoryID == "" || len(s.cfg.BootstrapSecrets) == 0 {
 		return
 	}
-	if s.cfg.FactorySecrets == nil {
-		s.cfg.FactorySecrets = map[string]map[string]string{}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bootstrapFactoryID == "" {
+		s.bootstrapFactoryID = factoryID
 	}
-	grants := s.cfg.FactorySecrets[factoryID]
+	if factoryID != s.bootstrapFactoryID {
+		return
+	}
+	next := map[string]map[string]string{}
+	for id, grants := range s.cfg.FactorySecrets {
+		copied := make(map[string]string, len(grants))
+		for name, value := range grants {
+			copied[name] = value
+		}
+		next[id] = copied
+	}
+	grants := next[factoryID]
 	if grants == nil {
 		grants = map[string]string{}
+		next[factoryID] = grants
 	}
 	for name, value := range s.cfg.BootstrapSecrets {
 		if _, exists := grants[name]; !exists {
 			grants[name] = value
 		}
 	}
-	s.cfg.FactorySecrets[factoryID] = grants
-}
-
-// soleFactorySecretID returns the factory id when the process has exactly
-// one FACTORY_SECRET_<factoryID>__NAME grant. Offline drivers set that grant
-// before the row exists, and the insert uses this id.
-func soleFactorySecretID(grants map[string]map[string]string) string {
-	if len(grants) != 1 {
-		return ""
-	}
-	var id string
-	for key := range grants {
-		id = strings.TrimSpace(key)
-	}
-	return id
+	s.cfg.FactorySecrets = next
 }
 
 func (s *Server) snapshot() loaded {

@@ -183,11 +183,24 @@ func (s *Server) skillsFor(tree *definition.Tree, agentName string) (string, str
 
 func (s *Server) secretMaterial() []string {
 	var out []string
-	for _, value := range s.cfg.Secrets {
+	add := func(value string) {
 		if value != "" {
 			out = append(out, value)
 		}
 	}
+	for _, value := range s.cfg.Secrets {
+		add(value)
+	}
+	for _, value := range s.cfg.BootstrapSecrets {
+		add(value)
+	}
+	s.mu.Lock()
+	for _, grants := range s.cfg.FactorySecrets {
+		for _, value := range grants {
+			add(value)
+		}
+	}
+	s.mu.Unlock()
 	if s.cfg.InferenceAPIKey != "" {
 		out = append(out, s.cfg.InferenceAPIKey)
 	}

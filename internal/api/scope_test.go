@@ -24,6 +24,11 @@ type scopeBackend struct {
 	replays         int
 	applyCalls      int
 	putCalls        int
+	cancelCalls     int
+	scheduleUpdates int
+	scheduleDeletes int
+	schedulePauses  int
+	answers         int
 }
 
 func newScopeBackend() *scopeBackend {
@@ -122,13 +127,36 @@ func (b *scopeBackend) CreateSchedule(_ context.Context, req ScheduleRequest) (S
 }
 
 func (b *scopeBackend) UpdateSchedule(context.Context, string, SchedulePatch) (Schedule, error) {
+	b.scheduleUpdates++
 	return Schedule{}, nil
 }
 
-func (b *scopeBackend) DeleteSchedule(context.Context, string) error { return nil }
+func (b *scopeBackend) DeleteSchedule(context.Context, string) error {
+	b.scheduleDeletes++
+	return nil
+}
 
 func (b *scopeBackend) SetSchedulePaused(context.Context, string, bool) (Schedule, error) {
+	b.schedulePauses++
 	return Schedule{}, nil
+}
+
+func (b *scopeBackend) CancelRun(ctx context.Context, id string) (Run, error) {
+	b.cancelCalls++
+	return b.fakeBackend.CancelRun(ctx, id)
+}
+
+func (b *scopeBackend) WorkItemFactory(_ context.Context, id string) (string, error) {
+	task, ok := b.tasks[id]
+	if !ok {
+		return "", ErrNotFound
+	}
+	return task.FactoryID, nil
+}
+
+func (b *scopeBackend) AnswerInput(context.Context, string, string, string) (InputAnswer, error) {
+	b.answers++
+	return InputAnswer{}, nil
 }
 
 func (b *scopeBackend) CreateTask(context.Context, string, TaskRequest) (Task, error) {
@@ -199,17 +227,38 @@ func TestScopedKeyIsolation(t *testing.T) {
 	status, body = scopeDo(t, srv, "key-b", http.MethodGet, "/api/v1/factory/fac_a/tasks/task_a", "")
 	assertEmpty(t, status, body, http.StatusNotFound, "alpha-task")
 	status, body = scopeDo(t, srv, "key-b", http.MethodPost, "/api/v1/approvals/apr_a:decide", `{"decision":"approve"}`)
-	assertEmpty(t, status, body, http.StatusNotFound, "")
+	assertCode(t, status, body, http.StatusForbidden)
 	if backend.decides != 0 {
 		t.Fatal("decide ran")
 	}
 	status, body = scopeDo(t, srv, "key-b", http.MethodPost, "/api/v1/deliveries/del_a:replay", `{}`)
-	assertEmpty(t, status, body, http.StatusNotFound, "")
+	assertCode(t, status, body, http.StatusForbidden)
 	if backend.replays != 0 {
 		t.Fatal("replay ran")
 	}
 	status, body = scopeDo(t, srv, "key-b", http.MethodGet, "/api/v1/agent/schedules/sch_a", "")
 	assertEmpty(t, status, body, http.StatusNotFound, "sch_a")
+	status, body = scopeDo(t, srv, "key-b", http.MethodPost, "/api/v1/agent/runs/run_a/cancel", "")
+	assertCode(t, status, body, http.StatusForbidden)
+	if backend.cancelCalls != 0 || backend.runs["run_a"].Status != "running" {
+		t.Fatalf("cancel ran calls=%d status=%s body=%s", backend.cancelCalls, backend.runs["run_a"].Status, body)
+	}
+	status, body = scopeDo(t, srv, "key-b", http.MethodPatch, "/api/v1/agent/schedules/sch_a", `{"cron":"1 * * * *"}`)
+	assertCode(t, status, body, http.StatusForbidden)
+	status, body = scopeDo(t, srv, "key-b", http.MethodPost, "/api/v1/agent/schedules/sch_a/pause", "")
+	assertCode(t, status, body, http.StatusForbidden)
+	status, body = scopeDo(t, srv, "key-b", http.MethodPost, "/api/v1/agent/schedules/sch_a/resume", "")
+	assertCode(t, status, body, http.StatusForbidden)
+	status, body = scopeDo(t, srv, "key-b", http.MethodDelete, "/api/v1/agent/schedules/sch_a", "")
+	assertCode(t, status, body, http.StatusForbidden)
+	if backend.scheduleUpdates != 0 || backend.scheduleDeletes != 0 || backend.schedulePauses != 0 {
+		t.Fatalf("schedule seam updates=%d deletes=%d pauses=%d", backend.scheduleUpdates, backend.scheduleDeletes, backend.schedulePauses)
+	}
+	status, body = scopeDo(t, srv, "key-b", http.MethodPost, "/api/v1/work-items/task_a/input", `{"text":"answer"}`)
+	assertCode(t, status, body, http.StatusForbidden)
+	if backend.answers != 0 {
+		t.Fatal("answer ran")
+	}
 
 	before := backend.startCalls
 	status, body = scopeDo(t, srv, "key-b", http.MethodPost, "/api/v1/agent/run", `{"factory":"fac_a","prompt":"go"}`)

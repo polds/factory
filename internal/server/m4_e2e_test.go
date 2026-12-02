@@ -63,7 +63,7 @@ func TestE2EM4(t *testing.T) {
 			cfg.LinearWebhookSecret = e2eLinear
 			cfg.LinearAPIKey = e2eLinearKey
 			cfg.LinearAPIBase = lin.URL
-			cfg.Secrets = map[string]string{"GH_TOKEN": "planted-not-used", "NPM_TOKEN": plantedNPM}
+			cfg.BootstrapSecrets = map[string]string{"GH_TOKEN": "planted-not-used", "NPM_TOKEN": plantedNPM}
 			cfg.OutboundSleep = func(context.Context, time.Duration) error { return nil }
 		},
 	})
@@ -148,6 +148,16 @@ func writeM4Definition(t *testing.T) string {
 	mustWrite(t, root+"/factory.yaml", `
 schemaVersion: v1alpha1
 name: m4
+repositories:
+  - codeForge: GITHUB
+    owner: acme
+    name: payments-service
+  - codeForge: GITHUB
+    owner: acme
+    name: payments
+  - codeForge: GITHUB
+    owner: acme
+    name: ledger
 secrets:
   - GH_TOKEN
 agentDefaults:
@@ -274,7 +284,7 @@ func bootNarrow(t *testing.T, gh *gitHubFake, key *rsa.PrivateKey) *env {
 			cfg.GitHubWebhookSecret = e2eWebhook
 			cfg.GitHubTokenMode = tokenModeApp
 			cfg.GitHubAPIBase = gh.URL
-			cfg.Secrets = map[string]string{"GH_TOKEN": "planted-not-used", "NPM_TOKEN": plantedNPM}
+			cfg.BootstrapSecrets = map[string]string{"GH_TOKEN": "planted-not-used", "NPM_TOKEN": plantedNPM}
 			cfg.OutboundSleep = func(context.Context, time.Duration) error { return nil }
 		},
 	})
@@ -286,6 +296,16 @@ func writeNarrowDefinition(t *testing.T) string {
 	mustWrite(t, root+"/factory.yaml", `
 schemaVersion: v1alpha1
 name: m4
+repositories:
+  - codeForge: GITHUB
+    owner: acme
+    name: payments-service
+  - codeForge: GITHUB
+    owner: acme
+    name: payments
+  - codeForge: GITHUB
+    owner: acme
+    name: ledger
 secrets:
   - GH_TOKEN
 agentDefaults:

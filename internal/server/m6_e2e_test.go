@@ -145,7 +145,10 @@ func bootM6(t *testing.T, opt m6Boot) *env {
 				cfg.DefinitionGitProductionRef = opt.productionRef
 			}
 			for name, value := range opt.secrets {
-				cfg.Secrets[name] = value
+				if cfg.BootstrapSecrets == nil {
+					cfg.BootstrapSecrets = map[string]string{}
+				}
+				cfg.BootstrapSecrets[name] = value
 			}
 		},
 	})

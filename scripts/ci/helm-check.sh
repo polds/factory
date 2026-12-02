@@ -274,4 +274,7 @@ fi
 echo "proof worker render"
 bash "${chart}/tests/proof-worker.sh"
 
+echo "factory secret keys"
+bash "${chart}/tests/factory-secrets.sh"
+
 echo "helm-check ok"

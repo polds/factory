@@ -344,9 +344,9 @@ func (s *Server) mintGitHubToken(ctx context.Context, run store.Run, bound bound
 	if s.integ.githubApp == nil {
 		return "", errors.New("server: github token: app is not configured")
 	}
-	repos := s.tokenRepos(ctx, run)
-	if len(repos) == 0 || s.reposAllowed(ctx, run.FactoryID, repos) != nil {
-		return "", errors.New("server: github token: no repository")
+	repos, err := s.mintRepos(ctx, run)
+	if reason := s.mintBlock(ctx, run, repos, err); reason != nil {
+		return "", reason
 	}
 	id, err := s.integ.githubApp.InstallationByRepo(ctx, repos[0])
 	if err != nil {
@@ -362,8 +362,29 @@ func (s *Server) mintGitHubToken(ctx context.Context, run store.Run, bound bound
 	return tok.Value(), nil
 }
 
+func (s *Server) mintBlock(ctx context.Context, run store.Run, repos []string, err error) error {
+	if err != nil {
+		return fmt.Errorf("server: github token: no repository: %w", err)
+	}
+	if len(repos) == 0 {
+		return errors.New("server: github token: no repository")
+	}
+	if err := s.reposAllowed(ctx, run.FactoryID, repos); err != nil {
+		return fmt.Errorf("server: github token: no repository: %w", err)
+	}
+	return nil
+}
+
+func (s *Server) mintRepos(ctx context.Context, run store.Run) ([]string, error) {
+	if _, err := s.roleFilesSeat(ctx, run); err != nil {
+		return nil, err
+	}
+	return s.tokenRepos(ctx, run), nil
+}
+
 func (s *Server) mintPerms(ctx context.Context, run store.Run, fallback func() map[string]string) func() map[string]string {
-	if s.roleFilesSeat(ctx, run) {
+	seat, err := s.roleFilesSeat(ctx, run)
+	if err == nil && seat {
 		return ghclient.ReadPermissions
 	}
 	return fallback
@@ -438,8 +459,9 @@ func githubSlug(s string) bool {
 type secretSource struct{ s *Server }
 
 func (a secretSource) Secret(ctx context.Context, name string) (string, error) {
-	if id := webhooks.FactoryIDFromContext(ctx); id != "" {
-		return a.s.resolveFactorySecret(ctx, id, name)
+	id := webhooks.FactoryIDFromContext(ctx)
+	if id == "" {
+		return "", fmt.Errorf("server: secret %s is not configured", name)
 	}
-	return a.s.resolveInjectedSecret(ctx, name)
+	return a.s.resolveFactorySecret(ctx, id, name)
 }

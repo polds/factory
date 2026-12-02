@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -185,24 +186,19 @@ func TestDropRetiredEvidenceLeavesOtherNames(t *testing.T) {
 	}
 }
 
-func TestApplyUsesPrefixedFactoryIDOnce(t *testing.T) {
+func TestPatModeRefusesSecondFactory(t *testing.T) {
 	h := newHarness(t, true)
 	ctx := context.Background()
 	def := validDefinition()
-	def.FactoryID = "fac_00000000000000000000000001"
-	if _, err := h.st.ApplyDefinition(ctx, "prefixed", def); err != nil {
+	def.SingleFactory = true
+	if _, err := h.st.ApplyDefinition(ctx, "one", def); err != nil {
 		t.Fatal(err)
 	}
-	fac, err := h.st.GetFactory(ctx, "prefixed")
-	if err != nil || fac.ID != def.FactoryID {
-		t.Fatalf("id %q err %v", fac.ID, err)
+	if _, err := h.st.ApplyDefinition(ctx, "two", def); !errors.Is(err, store.ErrSecondFactory) {
+		t.Fatalf("second factory err %v", err)
 	}
-	if _, err := h.st.ApplyDefinition(ctx, "other", def); err != nil {
+	if _, err := h.st.ApplyDefinition(ctx, "one", def); err != nil {
 		t.Fatal(err)
-	}
-	other, err := h.st.GetFactory(ctx, "other")
-	if err != nil || other.ID == "" || other.ID == def.FactoryID {
-		t.Fatalf("second factory id %q err %v", other.ID, err)
 	}
 }
 

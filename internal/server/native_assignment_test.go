@@ -24,22 +24,22 @@ import (
 func TestSecretInjectionUsesResolver(t *testing.T) {
 	s := &Server{
 		cfg: Config{
-			TaskServerURL: "http://127.0.0.1:9",
-			Secrets:       map[string]string{"SCAN_GITHUB_TOKEN": "CANARY-OLD"},
+			TaskServerURL:  "http://127.0.0.1:9",
+			FactorySecrets: map[string]map[string]string{"fac_t": {"SCAN_GITHUB_TOKEN": "CANARY-OLD"}},
 		},
 		loaded: loaded{tree: &definition.Tree{
 			Factory: definition.Factory{Secrets: []string{"SCAN_GITHUB_TOKEN"}},
 		}},
 	}
-	first, err := s.taskEnv(context.Background(), store.Run{ID: "run_secret", Prompt: "scan"}, boundAgent{})
+	first, err := s.taskEnv(context.Background(), store.Run{ID: "run_secret", FactoryID: "fac_t", Prompt: "scan"}, boundAgent{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first["SCAN_GITHUB_TOKEN"] != "CANARY-OLD" {
 		t.Fatalf("first value %q", first["SCAN_GITHUB_TOKEN"])
 	}
-	s.cfg.Secrets["SCAN_GITHUB_TOKEN"] = "CANARY-NEW"
-	second, err := s.taskEnv(context.Background(), store.Run{ID: "run_secret", Prompt: "scan"}, boundAgent{})
+	s.cfg.FactorySecrets["fac_t"]["SCAN_GITHUB_TOKEN"] = "CANARY-NEW"
+	second, err := s.taskEnv(context.Background(), store.Run{ID: "run_secret", FactoryID: "fac_t", Prompt: "scan"}, boundAgent{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,9 +49,8 @@ func TestSecretInjectionUsesResolver(t *testing.T) {
 	if !strings.Contains(second["FACTORY_SECRET_VALUES"], "CANARY-OLD") || !strings.Contains(second["FACTORY_SECRET_VALUES"], "CANARY-NEW") {
 		t.Fatalf("rotation needles %q", second["FACTORY_SECRET_VALUES"])
 	}
-	s.cfg.Secrets["../x"] = "nope"
 	s.loaded.tree.Factory.Secrets = []string{"../x"}
-	_, err = s.taskEnv(context.Background(), store.Run{ID: "run_secret"}, boundAgent{})
+	_, err = s.taskEnv(context.Background(), store.Run{ID: "run_secret", FactoryID: "fac_t"}, boundAgent{})
 	if err == nil || !strings.Contains(err.Error(), "not configured") || !strings.Contains(err.Error(), "secret_ref_rejected") {
 		t.Fatalf("unsafe err %v", err)
 	}
@@ -137,10 +136,14 @@ func TestScannerAssignmentReadMint(t *testing.T) {
 		cfg: Config{
 			TaskServerURL:   "http://127.0.0.1:9",
 			GitHubTokenMode: tokenModeApp,
-			Secrets:         map[string]string{"GH_TOKEN": "placeholder"},
+			FactorySecrets:  map[string]map[string]string{"fac_t": {"GH_TOKEN": "placeholder"}},
 		},
 		loaded: loaded{
-			tree: &definition.Tree{Factory: definition.Factory{Secrets: []string{"GH_TOKEN"}}},
+			factory: store.Factory{ID: "fac_t"},
+			tree: &definition.Tree{Factory: definition.Factory{
+				Secrets:      []string{"GH_TOKEN"},
+				Repositories: []definition.Repository{{Owner: "polds", Name: "factory-m7-target"}},
+			}},
 			byID: map[string]boundAgent{"agt_scanner": scannerBound()},
 		},
 		integ: m4State{githubApp: app},
@@ -224,18 +227,18 @@ func TestRetiredSecretStaysRedacted(t *testing.T) {
 	const newCanary = "CANARY-NEW-VALUE-YYYY"
 	s := &Server{
 		cfg: Config{
-			TaskServerURL: "http://127.0.0.1:9",
-			Secrets:       map[string]string{"SCAN_GITHUB_TOKEN": oldCanary},
+			TaskServerURL:  "http://127.0.0.1:9",
+			FactorySecrets: map[string]map[string]string{"fac_t": {"SCAN_GITHUB_TOKEN": oldCanary}},
 		},
 		loaded: loaded{tree: &definition.Tree{
 			Factory: definition.Factory{Secrets: []string{"SCAN_GITHUB_TOKEN"}},
 		}},
 	}
-	if _, err := s.taskEnv(context.Background(), store.Run{ID: "run_secret", Prompt: "scan"}, boundAgent{}); err != nil {
+	if _, err := s.taskEnv(context.Background(), store.Run{ID: "run_secret", FactoryID: "fac_t", Prompt: "scan"}, boundAgent{}); err != nil {
 		t.Fatal(err)
 	}
-	s.cfg.Secrets["SCAN_GITHUB_TOKEN"] = newCanary
-	second, err := s.taskEnv(context.Background(), store.Run{ID: "run_secret", Prompt: "scan"}, boundAgent{})
+	s.cfg.FactorySecrets["fac_t"]["SCAN_GITHUB_TOKEN"] = newCanary
+	second, err := s.taskEnv(context.Background(), store.Run{ID: "run_secret", FactoryID: "fac_t", Prompt: "scan"}, boundAgent{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,10 +293,11 @@ func TestMissingAgentDoesNotMintWriteBundle(t *testing.T) {
 	perms = nil
 	mu.Unlock()
 	coding := store.Run{
-		ID:      run.ID,
-		AgentID: "agt_retired",
-		Repo:    run.Repo,
-		Prompt:  "edit",
+		ID:        run.ID,
+		FactoryID: "fac_t",
+		AgentID:   "agt_retired",
+		Repo:      run.Repo,
+		Prompt:    "edit",
 	}
 	if _, err := s.taskEnv(context.Background(), coding, boundAgent{agent: definition.Agent{Secrets: []string{"GH_TOKEN"}, MaxTurns: 1}}); err != nil {
 		t.Fatal(err)
@@ -350,13 +354,20 @@ func TestScannerMintFollowsInvocationRow(t *testing.T) {
 	var perms map[string]string
 	app := countingGitHub(t, &mu, &posts, &perms, minted)
 	env.srv.cfg.GitHubTokenMode = tokenModeApp
-	if env.srv.cfg.Secrets == nil {
-		env.srv.cfg.Secrets = map[string]string{}
+	env.srv.mu.Lock()
+	if env.srv.cfg.FactorySecrets == nil {
+		env.srv.cfg.FactorySecrets = map[string]map[string]string{}
 	}
-	env.srv.cfg.Secrets["GH_TOKEN"] = "placeholder"
+	env.srv.cfg.FactorySecrets[fac.ID] = map[string]string{"GH_TOKEN": "placeholder"}
+	env.srv.loaded.factory.ID = fac.ID
+	if env.srv.loaded.tree != nil {
+		env.srv.loaded.tree.Factory.Repositories = []definition.Repository{{Owner: "polds", Name: "factory-m7-target"}}
+	}
+	env.srv.mu.Unlock()
 	env.srv.integ.githubApp = app
 	run := store.Run{
 		ID:         "run_pin",
+		FactoryID:  fac.ID,
 		AgentID:    "agt_retired",
 		Repo:       "polds/factory-m7-target",
 		WorkItemID: item.ID,
@@ -383,10 +394,16 @@ func githubMintServer(t *testing.T, mu *sync.Mutex, posts *int, perms *map[strin
 		cfg: Config{
 			TaskServerURL:   "http://127.0.0.1:9",
 			GitHubTokenMode: tokenModeApp,
-			Secrets:         map[string]string{"GH_TOKEN": "placeholder"},
+			FactorySecrets:  map[string]map[string]string{"fac_t": {"GH_TOKEN": "placeholder"}},
 		},
-		loaded: loaded{tree: &definition.Tree{Factory: definition.Factory{Secrets: []string{"GH_TOKEN"}}}},
-		integ:  m4State{githubApp: app},
+		loaded: loaded{
+			factory: store.Factory{ID: "fac_t"},
+			tree: &definition.Tree{Factory: definition.Factory{
+				Secrets:      []string{"GH_TOKEN"},
+				Repositories: []definition.Repository{{Owner: "polds", Name: "factory-m7-target"}},
+			}},
+		},
+		integ: m4State{githubApp: app},
 	}
 }
 
@@ -433,10 +450,11 @@ func countingGitHub(t *testing.T, mu *sync.Mutex, posts *int, perms *map[string]
 
 func scannerRun() store.Run {
 	return store.Run{
-		ID:      "run_01M6F3TY9ZCXW7R0VKNGZQQD71",
-		AgentID: "agt_scanner",
-		Repo:    "polds/factory-m7-target",
-		Prompt:  "scan",
+		ID:        "run_01M6F3TY9ZCXW7R0VKNGZQQD71",
+		FactoryID: "fac_t",
+		AgentID:   "agt_scanner",
+		Repo:      "polds/factory-m7-target",
+		Prompt:    "scan",
 	}
 }
 

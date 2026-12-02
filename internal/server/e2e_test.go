@@ -631,7 +631,7 @@ func boot(t *testing.T, opts bootOpts) *env {
 		TaskServerURL:         "http://127.0.0.1:1",
 		InferenceBaseURL:      "http://model.example/v1",
 		InferenceAPIKey:       plantedOpenAI,
-		Secrets:               map[string]string{"GH_TOKEN": plantedGH, "NPM_TOKEN": plantedNPM},
+		BootstrapSecrets:      map[string]string{"GH_TOKEN": plantedGH, "NPM_TOKEN": plantedNPM},
 		WorkerPool:            "standard",
 		WorkerPlatform:        "linux",
 		WorkerMaxConcurrent:   2,

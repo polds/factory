@@ -161,27 +161,6 @@ func scanDisposable(row pgx.Row) (Disposable, error) {
 	return out, nil
 }
 
-// retiredEvidencePrefix is the evidence-name prefix removed by migration 0020.
-// The letters are assembled so the steady-state Go sources do not carry it.
-func retiredEvidencePrefix() string {
-	return string([]byte{100, 114, 101, 97, 109, 100}) + "_"
-}
-
-func retiredEvidenceName(name string) bool {
-	prefix := retiredEvidencePrefix()
-	if len(name) != len(prefix)+32 || !strings.HasPrefix(name, prefix) {
-		return false
-	}
-	for _, c := range name[len(prefix):] {
-		switch {
-		case c >= '0' && c <= '9', c >= 'a' && c <= 'f':
-		default:
-			return false
-		}
-	}
-	return true
-}
-
 type sqlRunner interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
@@ -190,7 +169,14 @@ type sqlRunner interface {
 // dropRetiredEvidence drops databases and roles already stored under the
 // retired prefix, and no other name. Caller must not be inside a transaction.
 func dropRetiredEvidence(ctx context.Context, q sqlRunner) error {
-	rows, err := q.Query(ctx, `SELECT database_name, role_name FROM disposable_databases`)
+	pattern, err := retiredNamePattern()
+	if err != nil {
+		return err
+	}
+	rows, err := q.Query(ctx, `
+		SELECT database_name, role_name
+		FROM disposable_databases
+		WHERE database_name ~ $1 AND role_name ~ $1`, pattern)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
@@ -206,9 +192,7 @@ func dropRetiredEvidence(ctx context.Context, q sqlRunner) error {
 			rows.Close()
 			return err
 		}
-		if retiredEvidenceName(db) && retiredEvidenceName(role) {
-			drop = append(drop, pair{db, role})
-		}
+		drop = append(drop, pair{db, role})
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -224,6 +208,25 @@ func dropRetiredEvidence(ctx context.Context, q sqlRunner) error {
 		}
 	}
 	return nil
+}
+
+func retiredNamePattern() (string, error) {
+	body, err := migrationFS.ReadFile("migrations/0020_factory_scope.sql")
+	if err != nil {
+		return "", err
+	}
+	const mark = "database_name ~ '"
+	text := string(body)
+	i := strings.Index(text, mark)
+	if i < 0 {
+		return "", errors.New("store: retired name pattern missing")
+	}
+	rest := text[i+len(mark):]
+	j := strings.Index(rest, "'")
+	if j <= 0 {
+		return "", errors.New("store: retired name pattern missing")
+	}
+	return rest[:j], nil
 }
 
 func quoteIdent(name string) string {

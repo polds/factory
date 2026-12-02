@@ -2,10 +2,14 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/polds/factory/internal/invocation"
 
 	"github.com/polds/factory/internal/definition"
 	ghclient "github.com/polds/factory/internal/forge/github"
@@ -91,6 +95,119 @@ func TestPublishPlanRefusesRepoOutsideFactory(t *testing.T) {
 	}
 }
 
+func TestMintRefusesUnlistedBeforeLookup(t *testing.T) {
+	app := &countApp{}
+	s := &Server{cfg: Config{GitHubTokenMode: tokenModeApp}, integ: m4State{githubApp: app}}
+	s.loaded = loaded{factory: store.Factory{ID: "fac_b"}, tree: &definition.Tree{Factory: definition.Factory{}}}
+	for _, run := range []store.Run{
+		{FactoryID: "fac_b", Repo: "other/repo"},
+		{FactoryID: "", Repo: "other/repo"},
+		{FactoryID: "fac_missing", Repo: "other/repo"},
+	} {
+		app.lookups = 0
+		_, err := s.mintGitHubToken(context.Background(), run, boundAgent{})
+		if err == nil || app.lookups != 0 {
+			t.Fatalf("run %+v err %v lookups %d", run.FactoryID, err, app.lookups)
+		}
+	}
+}
+
+func TestEmptyGrantMapDoesNotResolveSharedSecret(t *testing.T) {
+	s := &Server{cfg: Config{Secrets: map[string]string{"GH_TOKEN": "shared"}}}
+	if _, err := s.resolveFactorySecret(context.Background(), "fac_a", "GH_TOKEN"); err == nil {
+		t.Fatal("empty grant map resolved a shared secret")
+	}
+	if _, err := s.resolveFactorySecret(context.Background(), "fac_b", "GH_TOKEN"); err == nil {
+		t.Fatal("second factory resolved the shared secret")
+	}
+}
+
+func TestBootstrapDoesNotCrossFactories(t *testing.T) {
+	s := &Server{cfg: Config{BootstrapSecrets: map[string]string{"WIDGET_TOKEN": "boot-value"}}}
+	s.bindBootstrapSecrets("fac_boot")
+	s.bindBootstrapSecrets("fac_other")
+	got, err := s.resolveFactorySecret(context.Background(), "fac_boot", "WIDGET_TOKEN")
+	if err != nil || got != "boot-value" {
+		t.Fatalf("bootstrap %q %v", got, err)
+	}
+	if _, err := s.resolveFactorySecret(context.Background(), "fac_other", "WIDGET_TOKEN"); err == nil {
+		t.Fatal("second factory received the bootstrap grant")
+	}
+}
+
+func TestFrozenWUnchangedAfterOpen(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Fatal("FACTORY_TEST_DATABASE_URL unset")
+	}
+	env := boot(t, bootOpts{})
+	ctx := context.Background()
+	fac, err := env.srv.factory(ctx, "m2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := env.srv.store.CreateWorkItem(ctx, store.NewWorkItem{
+		FactoryID: fac.ID, Source: store.SourceManual, Title: "frozen w", Stage: store.StagePlanning,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := env.srv.store.InsertInvocation(ctx, store.InsertInvocationParams{
+		FactoryID: fac.ID, ProfileName: "scan", SourceOccurrenceKey: "frozen-w",
+		CanonicalDigest: "digest-w", DefinitionDigest: "def", State: invocation.StateAccepted,
+		Intent: "new", Priority: "interactive", WorkItemID: item.ID,
+		PrincipalJSON: json.RawMessage(`{"kind":"api-key","actor":"api-key"}`),
+	})
+	if err != nil || !row.Created {
+		t.Fatalf("invocation %+v %v", row, err)
+	}
+	frozen := `{"prompt_byte_cap":8,"max_tokens":8,"models":[{"name":"frozen","input_cost_per_token":"0.000001","output_cost_per_token":"0.000001"}]}`
+	if err := env.srv.store.PutFrozenRun(ctx, row.Row.ID, store.FrozenRun{RatesJSON: json.RawMessage(frozen)}); err != nil {
+		t.Fatal(err)
+	}
+	want, ok := priceW(frozen)
+	if !ok {
+		t.Fatal("frozen document has no W")
+	}
+	env.srv.cfg.SpendPrice = `{"prompt_byte_cap":8,"max_tokens":8,"models":[{"name":"live","input_cost_per_token":"1","output_cost_per_token":"1"}]}`
+	t.Setenv("FACTORY_SPEND_PRICE", env.srv.cfg.SpendPrice)
+	got, priced := env.srv.invocationW(ctx, row.Row.ID)
+	live, _ := priceW(env.srv.cfg.SpendPrice)
+	if !priced || got != want || got == live {
+		t.Fatalf("W %d priced %v frozen %d live %d", got, priced, want, live)
+	}
+}
+
+func TestFrozenPriceDoesNotReadProcessEnv(t *testing.T) {
+	price := `{"prompt_byte_cap":8,"max_tokens":8,"models":[{"name":"live","input_cost_per_token":"1","output_cost_per_token":"1"}]}`
+	s := &Server{cfg: Config{SpendPrice: price}}
+	t.Setenv("FACTORY_SPEND_PRICE", price)
+	if _, priced := s.invocationW(context.Background(), ""); priced {
+		t.Fatal("missing frozen document was priced from the process env")
+	}
+	if _, priced := s.invocationW(context.Background(), "inv_missing"); priced {
+		t.Fatal("unreadable frozen document was priced from the process env")
+	}
+}
+
+func TestBindBootstrapDoesNotRaceResolve(t *testing.T) {
+	s := &Server{cfg: Config{BootstrapSecrets: map[string]string{"WIDGET_TOKEN": "boot-value"}}}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			s.bindBootstrapSecrets("fac_boot")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			_, _ = s.resolveFactorySecret(context.Background(), "fac_boot", "WIDGET_TOKEN")
+		}
+	}()
+	wg.Wait()
+}
+
 func TestMintRefusesRepoBeforeInstallationLookup(t *testing.T) {
 	app := &countApp{}
 	s := &Server{
@@ -109,16 +226,64 @@ func TestMintRefusesRepoBeforeInstallationLookup(t *testing.T) {
 	}
 }
 
-func TestRoleFilesMintIsReadOnly(t *testing.T) {
-	app := &countApp{install: 7}
-	s := &Server{cfg: Config{GitHubTokenMode: tokenModeApp}, integ: m4State{githubApp: app}}
-	s.roleFilesForTest = true
-	_, err := s.mintGitHubToken(context.Background(), store.Run{Repo: "example/widget"}, boundAgent{})
-	if err == nil || app.lookups != 1 {
-		t.Fatalf("err %v lookups %d", err, app.lookups)
+func TestRoleFilesMintUsesStoredPolicy(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Fatal("FACTORY_TEST_DATABASE_URL unset")
 	}
-	if app.perms["contents"] != "read" || app.perms["metadata"] != "read" || app.perms["pull_requests"] != "" {
-		t.Fatalf("perms %+v", app.perms)
+	env := boot(t, bootOpts{definition: func(t *testing.T) string {
+		return writePipeline(t, 1)
+	}})
+	ctx := context.Background()
+	fac, err := env.srv.factory(ctx, "pipe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := env.srv.store.CreateWorkItem(ctx, store.NewWorkItem{
+		FactoryID: fac.ID, Source: store.SourceManual, Title: "role files", Stage: store.StagePlanning,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := env.srv.store.InsertInvocation(ctx, store.InsertInvocationParams{
+		FactoryID: fac.ID, ProfileName: "scan", SourceOccurrenceKey: "role-files-mint",
+		CanonicalDigest: "digest-role", DefinitionDigest: "def", State: invocation.StateAccepted,
+		Intent: "new", Priority: "interactive", WorkItemID: item.ID, NeutralStage: true,
+		PrincipalJSON: json.RawMessage(`{"kind":"api-key","actor":"api-key"}`),
+	})
+	if err != nil || !row.Created {
+		t.Fatalf("invocation %+v %v", row, err)
+	}
+	agents, err := env.srv.store.ListAgents(ctx, fac.ID)
+	if err != nil || len(agents) == 0 {
+		t.Fatal(err)
+	}
+	if _, _, err := env.srv.store.OpenNativeTree(ctx, store.OpenTreeInput{
+		FactoryID: fac.ID, InvocationID: row.Row.ID, AgentID: agents[0].ID,
+		WorkItemID: item.ID, Stage: store.StagePlanning, Tree: bundledProof(),
+		CeilingCents: 2500, Slots: 2, MaxLive: 4,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := env.srv.store.GetNativePolicy(ctx, row.Row.ID)
+	if err != nil || stored.BundleMode != definition.BundleModeRoleFiles {
+		t.Fatalf("policy mode %q %v", stored.BundleMode, err)
+	}
+	env.srv.loaded.tree.Factory.Repositories = []definition.Repository{{Owner: "example", Name: "widget"}}
+	app := &countApp{install: 7}
+	env.srv.integ.githubApp = app
+	env.srv.cfg.GitHubTokenMode = tokenModeApp
+	run := store.Run{FactoryID: fac.ID, Repo: "example/widget", WorkItemID: item.ID}
+	_, err = env.srv.mintGitHubToken(ctx, run, boundAgent{})
+	if app.lookups != 1 || app.perms["contents"] != "read" || app.perms["metadata"] != "read" || app.perms["pull_requests"] != "" {
+		t.Fatalf("stored policy lookups %d perms %+v err %v", app.lookups, app.perms, err)
+	}
+	if _, err := env.raw.Exec(ctx, "DROP TABLE native_policies"); err != nil {
+		t.Fatal(err)
+	}
+	app.lookups = 0
+	_, err = env.srv.mintGitHubToken(ctx, run, boundAgent{})
+	if app.lookups != 0 {
+		t.Fatalf("policy read error lookups %d err %v", app.lookups, err)
 	}
 }
 

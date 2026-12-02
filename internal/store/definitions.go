@@ -9,6 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ErrSecondFactory is returned when pat mode refuses to insert another factory.
+var ErrSecondFactory = errors.New("store: second factory refused")
+
 // ApplyDefinition upserts the factory and replaces its current definition in
 // one transaction. A runner reference that is not part of d fails the foreign
 // key and rolls back, so the previous definition and its agents stay current.
@@ -30,6 +33,24 @@ func (s *Store) ApplyDefinition(ctx context.Context, factoryName string, d Appli
 
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 2))`, "definition:"+factoryName); err != nil {
 		return "", fmt.Errorf("store: apply definition: %w", err)
+	}
+	if d.SingleFactory {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 2))`, "pat-factories"); err != nil {
+			return "", fmt.Errorf("store: apply definition: %w", err)
+		}
+		var existing int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM factories WHERE name = $1`, factoryName).Scan(&existing); err != nil {
+			return "", fmt.Errorf("store: apply definition: %w", err)
+		}
+		if existing == 0 {
+			var n int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM factories`).Scan(&n); err != nil {
+				return "", fmt.Errorf("store: apply definition: %w", err)
+			}
+			if n > 0 {
+				return "", ErrSecondFactory
+			}
+		}
 	}
 	factoryID, err := upsertFactory(ctx, tx, factoryName, d)
 	if err != nil {
@@ -131,7 +152,7 @@ func upsertFactory(ctx context.Context, tx pgx.Tx, name string, d AppliedDefinit
 	var factoryID string
 	err := tx.QueryRow(ctx, `SELECT id FROM factories WHERE name = $1 FOR UPDATE`, name).Scan(&factoryID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		factoryID, err = newFactoryID(ctx, tx, d.FactoryID)
+		factoryID, err = NewID(PrefixFactory)
 		if err != nil {
 			return "", err
 		}
@@ -156,26 +177,6 @@ func upsertFactory(ctx context.Context, tx pgx.Tx, name string, d AppliedDefinit
 		return "", fmt.Errorf("store: factory: %w", err)
 	}
 	return factoryID, nil
-}
-
-// newFactoryID uses preferred when it is set and no row already has it.
-// A second factory in the same process gets a generated id so it does not
-// share the first factory's secret grant.
-func newFactoryID(ctx context.Context, tx pgx.Tx, preferred string) (string, error) {
-	if preferred != "" {
-		var n int
-		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM factories WHERE id = $1`, preferred).Scan(&n); err != nil {
-			return "", fmt.Errorf("store: factory: %w", err)
-		}
-		if n == 0 {
-			return preferred, nil
-		}
-	}
-	id, err := NewID(PrefixFactory)
-	if err != nil {
-		return "", err
-	}
-	return id, nil
 }
 
 func jsonOr(raw json.RawMessage, fallback string) json.RawMessage {

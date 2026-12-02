@@ -50,10 +50,15 @@ func TestProducedHeadReviewerPipeline(t *testing.T) {
 	tree.SourceCommit = commit
 	env.srv.PutRoleCache(fac.ID, commit, rootDir)
 	t.Setenv("FACTORY_ROLE_SOURCE", rootDir)
-	if env.srv.cfg.Secrets == nil {
-		env.srv.cfg.Secrets = map[string]string{}
+	env.srv.mu.Lock()
+	if env.srv.cfg.FactorySecrets == nil {
+		env.srv.cfg.FactorySecrets = map[string]map[string]string{}
 	}
-	env.srv.cfg.Secrets["GH_TOKEN"] = "gh-synthetic-token"
+	if env.srv.cfg.FactorySecrets[fac.ID] == nil {
+		env.srv.cfg.FactorySecrets[fac.ID] = map[string]string{}
+	}
+	env.srv.cfg.FactorySecrets[fac.ID]["GH_TOKEN"] = "gh-synthetic-token"
+	env.srv.mu.Unlock()
 	snap := env.srv.snapshot()
 	snap.tree.Factory.Secrets = append(snap.tree.Factory.Secrets, "GH_TOKEN")
 

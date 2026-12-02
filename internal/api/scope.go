@@ -80,6 +80,9 @@ func (h *handler) permitScoped(w http.ResponseWriter, r *http.Request, actor sco
 		}
 		return true
 	}
+	if !h.permitResource(w, r, actor) {
+		return false
+	}
 	if r.PathValue("uid") != "" && h.pathFactory(r) != actor.factoryID {
 		if r.Method == http.MethodGet {
 			w.WriteHeader(http.StatusNotFound)
@@ -89,6 +92,92 @@ func (h *handler) permitScoped(w http.ResponseWriter, r *http.Request, actor sco
 		return false
 	}
 	return true
+}
+
+// WorkItemFactory is the factory that owns a work item.
+type WorkItemFactory interface {
+	WorkItemFactory(ctx context.Context, workItemID string) (string, error)
+}
+
+// permitResource loads the factory that owns an id-addressed object.
+// A read of another factory is an empty 404. A write is 403 and does not
+// reach the handler.
+func (h *handler) permitResource(w http.ResponseWriter, r *http.Request, actor scopeActor) bool {
+	if id := strings.TrimSpace(r.PathValue("runId")); id != "" {
+		factoryID := ""
+		if run, err := h.backend.GetRun(r.Context(), id); err == nil {
+			factoryID = run.FactoryID
+		}
+		return h.allowFactory(w, r, actor, factoryID)
+	}
+	path := r.URL.Path
+	if strings.Contains(path, "/work-items/") {
+		if id := strings.TrimSpace(r.PathValue("id")); id != "" {
+			factoryID := ""
+			if lookup, ok := h.backend.(WorkItemFactory); ok {
+				if got, err := lookup.WorkItemFactory(r.Context(), id); err == nil {
+					factoryID = got
+				}
+			}
+			return h.allowFactory(w, r, actor, factoryID)
+		}
+	}
+	if strings.Contains(path, "/agent/schedules/") {
+		if id := strings.TrimSpace(r.PathValue("id")); id != "" {
+			factoryID := ""
+			if lookup, ok := h.backend.(ScheduleBackend); ok {
+				if row, err := lookup.GetSchedule(r.Context(), id); err == nil {
+					factoryID = row.FactoryID
+				}
+			}
+			return h.allowFactory(w, r, actor, factoryID)
+		}
+	}
+	if raw := strings.TrimSpace(r.PathValue("approvalID")); raw != "" {
+		factoryID := ""
+		if id, ok := decideApprovalID(raw); ok {
+			if lookup, ok := h.backend.(ApprovalFactory); ok {
+				if got, err := lookup.ApprovalFactory(r.Context(), id); err == nil {
+					factoryID = got
+				}
+			}
+		}
+		return h.allowFactory(w, r, actor, factoryID)
+	}
+	if raw := strings.TrimSpace(r.PathValue("deliveryID")); raw != "" {
+		factoryID := ""
+		if id, ok := replayDeliveryID(raw); ok {
+			if lookup, ok := h.backend.(DeliveryFactory); ok {
+				if got, err := lookup.DeliveryFactory(r.Context(), id); err == nil {
+					factoryID = got
+				}
+			}
+		}
+		return h.allowFactory(w, r, actor, factoryID)
+	}
+	if strings.Contains(path, "run-by-external-reference") {
+		factoryID := ""
+		if lookup, ok := h.backend.(ExternalRefBackend); ok {
+			q := r.URL.Query()
+			if row, err := lookup.RunByExternalReference(r.Context(), q.Get("provider"), q.Get("ref")); err == nil && row.Run != nil {
+				factoryID = row.Run.FactoryID
+			}
+		}
+		return h.allowFactory(w, r, actor, factoryID)
+	}
+	return true
+}
+
+func (h *handler) allowFactory(w http.ResponseWriter, r *http.Request, actor scopeActor, factoryID string) bool {
+	if factoryID != "" && h.canonicalFactory(r, factoryID) == actor.factoryID {
+		return true
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusNotFound)
+		return false
+	}
+	writeProblem(w, http.StatusForbidden, "forbidden")
+	return false
 }
 
 func (h *handler) pathFactory(r *http.Request) string {

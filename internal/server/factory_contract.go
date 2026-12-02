@@ -137,43 +137,46 @@ func repoSlug(repo *definition.Repository) string {
 }
 
 func (s *Server) reposAllowed(ctx context.Context, factoryID string, repos []string) error {
-	if factoryID == "" {
-		return nil
+	if strings.TrimSpace(factoryID) == "" {
+		return errors.New("server: github token: factory is required")
 	}
 	contract, err := s.factoryContract(ctx, factoryID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
 		return err
 	}
 	if len(contract.Repositories) == 0 {
-		return nil
+		return fmt.Errorf("server: github token: factory %s lists no repository for %v", factoryID, repos)
 	}
 	for _, repo := range repos {
 		if !contract.listsRepo(repo) {
-			return fmt.Errorf("server: github token: repository %s is not on the factory", repo)
+			return fmt.Errorf("server: github token: repository %s is not on the factory %s", repo, factoryID)
 		}
 	}
 	return nil
 }
 
-func (s *Server) roleFilesSeat(ctx context.Context, run store.Run) bool {
-	if s.roleFilesForTest {
-		return true
-	}
+func (s *Server) roleFilesSeat(ctx context.Context, run store.Run) (bool, error) {
 	if s.store == nil || run.WorkItemID == "" {
-		return false
+		return false, nil
 	}
 	item, err := s.store.GetWorkItem(ctx, run.WorkItemID)
-	if err != nil || item.InvocationID == "" {
-		return false
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if item.InvocationID == "" {
+		return false, nil
 	}
 	policy, err := s.store.GetNativePolicy(ctx, item.InvocationID)
 	if err != nil {
-		return false
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
 	}
-	return policy.BundleMode == definition.BundleModeRoleFiles
+	return policy.BundleMode == definition.BundleModeRoleFiles, nil
 }
 
 func firstText(values ...string) string {

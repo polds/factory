@@ -43,27 +43,29 @@ func (s *Server) redactionValues(values []string) []string {
 	return append(out, s.secretRedactor().Needles()...)
 }
 
-func (s *Server) resolveFactorySecret(ctx context.Context, factoryID, name string) (string, error) {
-	if grants, ok := s.cfg.FactorySecrets[factoryID]; ok {
-		value := grants[name]
-		if value == "" {
-			return "", fmt.Errorf("server: secret %s is not configured", name)
-		}
+func (s *Server) resolveFactorySecret(_ context.Context, factoryID, name string) (string, error) {
+	if strings.Contains(name, "/") || strings.Contains(name, `\`) || name == "." || name == ".." {
+		return "", fmt.Errorf("%w: invalid name %q", secrets.ErrRefRejected, name)
+	}
+	if value := s.grantedSecret(factoryID, name); value == "" {
+		return "", fmt.Errorf("server: secret %s is not configured", name)
+	} else {
 		s.secretRedactor().Observe(name, value)
 		return value, nil
 	}
-	if len(s.cfg.FactorySecrets) > 0 {
-		return "", fmt.Errorf("server: secret %s is not configured", name)
-	}
-	return s.resolveInjectedSecret(ctx, name)
 }
 
-func (s *Server) resolveInjectedSecret(ctx context.Context, name string) (string, error) {
-	res, err := s.resolverFrom(os.Getenv)
-	if err != nil {
-		return "", err
+func (s *Server) grantedSecret(factoryID, name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cfg.FactorySecrets == nil {
+		return ""
 	}
-	return s.resolveWith(ctx, res, name)
+	return s.cfg.FactorySecrets[factoryID][name]
+}
+
+func (s *Server) factoryHasSecret(factoryID, name string) bool {
+	return s.grantedSecret(factoryID, name) != ""
 }
 
 func (s *Server) resolveWith(ctx context.Context, res secrets.Resolver, name string) (string, error) {

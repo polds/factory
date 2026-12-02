@@ -225,8 +225,9 @@ type Server struct {
 	// evidenceBundleForTest selects the evidence path without a role_files row.
 	// Production leaves it false.
 	evidenceBundleForTest bool
-	// roleFilesForTest forces the role_files installation-token permissions.
-	roleFilesForTest bool
+	// bootstrapFactoryID received FACTORY_BOOTSTRAP_SECRET grants.
+	// A later factory does not.
+	bootstrapFactoryID string
 	// evidenceAttempt runs at the end of taskEnv. Tests return one transient
 	// error so taskEnvRetry provisions a single database.
 	evidenceAttempt func() error

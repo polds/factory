@@ -539,7 +539,7 @@ func (s *Server) Secrets(ctx context.Context, factory string) ([]api.Secret, err
 	out := make([]api.Secret, 0, len(names))
 	for _, name := range names {
 		_, present := s.cfg.Secrets[name]
-		if !present && s.cfg.FactorySecrets[fac.ID][name] != "" {
+		if !present && s.factoryHasSecret(fac.ID, name) {
 			present = true
 		}
 		uses := used[name]
