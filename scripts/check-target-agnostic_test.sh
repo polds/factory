@@ -139,9 +139,31 @@ new_tree
 mkdir -p "${tmpdir}/internal/pkg"
 printf 'northstar\0\n' >"${tmpdir}/internal/pkg/blob.bin"
 run_check "${tmpdir}"
-expect_exit 1 "binary file is scanned"
-expect_exact "internal/pkg/blob.bin:1" "binary file is scanned"
-printf 'ok %s\n' "binary file is scanned"
+expect_exit 1 "NUL northstar"
+expect_exact "internal/pkg/blob.bin:1" "NUL northstar"
+printf 'ok %s\n' "NUL northstar"
+
+new_tree
+mkdir -p "${tmpdir}/internal/pkg"
+printf 'Oskar\0\n' >"${tmpdir}/internal/pkg/blob.bin"
+run_check "${tmpdir}"
+expect_exit 1 "NUL Oskar"
+expect_exact "internal/pkg/blob.bin:1" "NUL Oskar"
+printf 'ok %s\n' "NUL Oskar"
+
+new_tree
+write_file "internal/store/migrations/nested/hidden.sql" "$(printf 'SELECT '"'"'dreamd'"'"' ;\n')"
+run_check "${tmpdir}"
+expect_exit 1 "nested migrations sql is scanned"
+expect_exact "internal/store/migrations/nested/hidden.sql:1" "nested migrations sql is scanned"
+printf 'ok %s\n' "nested migrations sql is scanned"
+
+new_tree
+ln -s northstar "${tmpdir}/internal/link.go"
+run_check "${tmpdir}"
+expect_exit 1 "symlink"
+expect_exact "internal/link.go: symlink not allowed" "symlink"
+printf 'ok %s\n' "symlink"
 
 new_tree
 run_check "${tmpdir}"

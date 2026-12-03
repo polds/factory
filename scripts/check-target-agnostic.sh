@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Fail when non-test internal/ or cmd/ contains a target-denylist token.
 # Roots stay internal/ and cmd/ until TA-5. See docs/16.
+#
+# Symlinks under those roots are not followed and their target text is
+# not read. Each symlink is reported as "<path>: symlink not allowed"
+# and the script exits non-zero.
+#
+# internal/store/migrations/*.sql is skipped only for a file whose parent
+# directory is that migrations directory. A nested SQL file is scanned.
 set -euo pipefail
 
 if [[ "$#" -gt 1 ]]; then
@@ -66,23 +73,38 @@ fi
 needle_file="$(mktemp)"
 list_file="$(mktemp)"
 sorted_file="$(mktemp)"
+link_file="$(mktemp)"
 hit_file="$(mktemp)"
-trap 'rm -f "${needle_file}" "${list_file}" "${sorted_file}" "${hit_file}"' EXIT
+trap 'rm -f "${needle_file}" "${list_file}" "${sorted_file}" "${link_file}" "${hit_file}"' EXIT
 printf '%s\n' "${needles[@]}" >"${needle_file}"
 
-# -prune is an action, so testdata directories are not walked. find's
-# default AND/OR precedence is the same as the grouped form.
+# -prune stops testdata from being walked. find does not follow symlinks.
+# Direct migrations SQL is skipped by its parent directory, not by -path,
+# because a find '*' matches '/'.
+status=0
+find "${root}/internal" "${root}/cmd" \
+  -type d -name testdata -prune -o \
+  -type l -print0 >"${link_file}"
+sort -z -o "${sorted_file}" "${link_file}"
+while IFS= read -r -d '' link; do
+  rel="${link#"${root}/"}"
+  printf '%s: symlink not allowed\n' "${rel}"
+  status=1
+done <"${sorted_file}"
+
 find "${root}/internal" "${root}/cmd" \
   -type d -name testdata -prune -o \
   -type f \
   ! -name '*_test.go' \
-  ! -path "${root}/internal/store/migrations/*.sql" \
   -print0 >"${list_file}"
 sort -z -o "${sorted_file}" "${list_file}"
 
-status=0
 while IFS= read -r -d '' file; do
   rel="${file#"${root}/"}"
+  parent="${rel%/*}"
+  if [[ "${rel}" == *.sql && "${parent}" == internal/store/migrations ]]; then
+    continue
+  fi
   rc=0
   # -a matches a file that contains a NUL. -I would skip it, and without
   # -a GNU grep reports "binary file matches" and leaves no path:line.
