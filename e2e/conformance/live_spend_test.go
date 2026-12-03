@@ -1,4 +1,4 @@
-package dreaminglive
+package conformance
 
 import (
 	"os"
@@ -14,7 +14,7 @@ func TestWorkedPriceStaysOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(root, "deploy", "dreaming-live")
+	dir := filepath.Join(root, "e2e", "conformance")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)

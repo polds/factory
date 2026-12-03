@@ -1,4 +1,4 @@
-package dreaminglive
+package conformance
 
 import (
 	"bytes"
@@ -144,8 +144,10 @@ func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 	if err := os.Setenv("FACTORY_ROLE_SOURCE", in.RoleDir); err != nil {
 		return openedSeat{}, err
 	}
-	if err := os.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo); err != nil {
-		return openedSeat{}, err
+	if strings.TrimSpace(os.Getenv("FACTORY_PUBLISH_DRAFT_REPO")) == "" {
+		if err := os.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo); err != nil {
+			return openedSeat{}, err
+		}
 	}
 	if err := os.Setenv(harness.EnvEvidenceMutation, configuredMutation()); err != nil {
 		return openedSeat{}, err
@@ -185,7 +187,7 @@ func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 		FactoryID: factoryID, ProfileName: "scan", SourceOccurrenceKey: key,
 		CanonicalDigest: "digest-" + key, DefinitionDigest: "def", State: "accepted",
 		Intent: "new", Priority: "interactive", WorkItemID: item.ID, NeutralStage: true,
-		TargetRepository: DreamingRepo,
+		TargetRepository: activeRepo(),
 		PrincipalJSON:    json.RawMessage(`{"kind":"api-key","actor":"api-key"}`),
 	})
 	if err != nil || !inv.Created {
@@ -306,7 +308,7 @@ func pinInvocation(ctx context.Context, dsn, invocationID, pin string) error {
 		return err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	_, err = conn.Exec(ctx, `UPDATE invocations SET pinned_head_sha = $2, target_repository = $3 WHERE id = $1`, invocationID, pin, DreamingRepo)
+	_, err = conn.Exec(ctx, `UPDATE invocations SET pinned_head_sha = $2, target_repository = $3 WHERE id = $1`, invocationID, pin, activeRepo())
 	return err
 }
 

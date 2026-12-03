@@ -1,4 +1,4 @@
-package dreaminglive
+package conformance
 
 import (
 	"context"
@@ -68,7 +68,7 @@ func TestDetailRedactsNeedles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "dreaming-live.yml"))
+	raw, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "conformance-live.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}

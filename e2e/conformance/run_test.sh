@@ -13,12 +13,12 @@ if [[ "${MODE:-offline}" != "offline" ]]; then
   exit 1
 fi
 
-go test -count=1 -timeout 10m ./deploy/dreaming-live/ -run 'TestOfflineMatrix|TestWorstCaseExample|TestDetailRedactsNeedles'
+go test -count=1 -timeout 15m ./e2e/conformance/ -run 'TestOfflineMatrix|TestWorstCaseExample|TestDetailRedactsNeedles|TestModelInfoFallbacks|TestWidgetIsolation|TestExampleDefinitions'
 
 if [[ -n "${FACTORY_TEST_DATABASE_URL:-}" && -n "${FACTORY_TEST_S3_ENDPOINT:-}" ]]; then
-  go test -count=1 -timeout 20m ./deploy/dreaming-live/ -run 'TestRehearsal'
+  go test -count=1 -timeout 20m ./e2e/conformance/ -run 'TestRehearsal'
   go test -count=1 -timeout 30m ./internal/server \
     -run '^(TestProducedHeadReviewerPipeline|TestDraftPublishRequiresReviewerPass|TestRunSpendHardStop|TestHarnessSecretsNotInProc|TestPublisherRouteAllowlist|TestPublishGitRejectsBearer|TestGitHTTPAuthHeader)$'
 fi
 
-echo "dreaming offline PASS"
+echo "conformance offline PASS"

@@ -8,11 +8,11 @@ import (
 	"strconv"
 	"strings"
 
-	dreaminglive "github.com/polds/factory/deploy/dreaming-live"
+	conformance "github.com/polds/factory/e2e/conformance"
 )
 
 func main() {
-	if err := dreaminglive.ReexecCleanDriver(); err != nil {
+	if err := conformance.ReexecCleanDriver(); err != nil {
 		fmt.Fprintln(os.Stderr, "driver re-exec failed")
 		os.Exit(1)
 	}
@@ -20,19 +20,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "model key")
 		os.Exit(1)
 	}
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: dreamingpreflight offline|preflight|live|chain|publish|fetch-pin")
+	if len(os.Args) < 2 || (os.Args[1] != "read-defs" && len(os.Args) != 2) {
+		fmt.Fprintln(os.Stderr, "usage: conform offline|preflight|live|chain|publish|fetch-pin|read-defs")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
 	case "offline":
-		if err := dreaminglive.RunOffline(context.Background(), "preflight.json"); err != nil {
+		if err := conformance.RunOffline(context.Background(), "preflight.json"); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			os.Exit(1)
 		}
-		fmt.Println("dreaming offline PASS")
+		fmt.Println("conformance offline PASS")
 	case "preflight", "live", "chain":
-		if err := dreaminglive.RunChecked(context.Background(), os.Args[1]); err != nil {
+		if err := conformance.RunChecked(context.Background(), os.Args[1]); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			os.Exit(1)
 		}
@@ -42,17 +42,26 @@ func main() {
 			fmt.Fprintln(os.Stderr, "FACTORY_CHAIN_OUT is required")
 			os.Exit(2)
 		}
-		if err := dreaminglive.PublishFromDir(context.Background(), dir); err != nil {
+		if err := conformance.PublishFromDir(context.Background(), dir); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			os.Exit(1)
 		}
 	case "fetch-pin":
-		if err := dreaminglive.FetchPin(context.Background()); err != nil {
+		if err := conformance.FetchPin(context.Background()); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			os.Exit(1)
+		}
+	case "read-defs":
+		if len(os.Args) != 4 {
+			fmt.Fprintln(os.Stderr, "usage: conform read-defs <definition> <second-definition>")
+			os.Exit(2)
+		}
+		if err := conformance.ReadDefs(os.Args[2], os.Args[3]); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: dreamingpreflight offline|preflight|live|chain|publish|fetch-pin")
+		fmt.Fprintln(os.Stderr, "usage: conform offline|preflight|live|chain|publish|fetch-pin|read-defs")
 		os.Exit(2)
 	}
 }
@@ -75,6 +84,6 @@ func loadModelKey() error {
 	if err != nil {
 		return err
 	}
-	dreaminglive.SetModelKey(strings.TrimSpace(string(body)))
+	conformance.SetModelKey(strings.TrimSpace(string(body)))
 	return nil
 }

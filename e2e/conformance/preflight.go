@@ -1,4 +1,4 @@
-package dreaminglive
+package conformance
 
 import (
 	"encoding/json"
@@ -17,7 +17,7 @@ const (
 	RefPrefix     = "factory/dreaming-454-"
 	DreamingPin   = "a18fbb6b0e29442872f09e704be996208d0e6e8d"
 	ModelID       = "nous/claude-sonnet-5.5"
-	ConfirmValue  = "dreaming-live-454"
+	ConfirmValue  = "factory-live"
 	CeilingCents  = int64(2500)
 	WMaxCents     = int64(250)
 	D6A           = "32bf972169c354d7f418e86178e43a24cdcfaf16"
@@ -98,6 +98,7 @@ type World struct {
 
 	ReadPerms       map[string]string
 	ReadRepos       []string
+	ReadRepoName    string
 	ReadTTL         time.Duration
 	PinExists       bool
 	IssueOpen       bool
@@ -129,9 +130,11 @@ type World struct {
 	ModelListed bool
 	Now         time.Time
 
-	PublishRepo string
-	SecretNames []string
-	Purposes    []string
+	PublishRepo     string
+	WantPublishRepo string
+	RefPrefix       string
+	SecretNames     []string
+	Purposes        []string
 
 	Allowlist string
 
@@ -239,7 +242,11 @@ func checkP4(w World) Row {
 			return Row{Check: checkRead, Detail: "read token permissions"}
 		}
 	}
-	if len(w.ReadRepos) != 1 || w.ReadRepos[0] != "dreaming" {
+	wantRepo := w.ReadRepoName
+	if wantRepo == "" {
+		wantRepo = "dreaming"
+	}
+	if len(w.ReadRepos) != 1 || w.ReadRepos[0] != wantRepo {
 		return Row{Check: checkRead, Detail: "read token repos"}
 	}
 	if w.ReadTTL <= 0 || w.ReadTTL > time.Hour {
@@ -347,7 +354,11 @@ func checkP9(w World) Row {
 }
 
 func checkP10(w World) Row {
-	if w.PublishRepo != DreamingRepo {
+	wantRepo := w.WantPublishRepo
+	if wantRepo == "" {
+		wantRepo = DreamingRepo
+	}
+	if w.PublishRepo != wantRepo {
 		return Row{Check: checkPublish, Detail: "FACTORY_PUBLISH_DRAFT_REPO"}
 	}
 	for _, name := range w.SecretNames {
@@ -370,13 +381,13 @@ func checkP10(w World) Row {
 }
 
 func checkP11(w World) Row {
-	if !strings.Contains(w.Workflow, "group: dreaming-live") || !strings.Contains(w.Workflow, "cancel-in-progress: false") {
+	if !strings.Contains(w.Workflow, "group: conformance-live") || !strings.Contains(w.Workflow, "cancel-in-progress: false") {
 		return Row{Check: checkKill, Detail: "concurrency"}
 	}
 	if !timeoutWithin(w.Workflow, 120) {
 		return Row{Check: checkKill, Detail: "timeout-minutes"}
 	}
-	if !strings.Contains(w.Workflow, "exec ./spike/dreaming/run.sh") {
+	if !strings.Contains(w.Workflow, "exec ./e2e/conformance/run.sh") {
 		return Row{Check: checkKill, Detail: "driver exec"}
 	}
 	if !strings.Contains(w.Workflow, "if: cancelled()") {
@@ -395,7 +406,7 @@ func checkP12(w World) Row {
 	if strings.Contains(w.Workflow, "pull_request_target") || strings.Contains(w.Workflow, "m10-live.yml") {
 		return Row{Check: checkGuards, Detail: "workflow trigger"}
 	}
-	if !strings.Contains(w.Workflow, "name: dreaming-live") {
+	if !strings.Contains(w.Workflow, "name: conformance-live") {
 		return Row{Check: checkGuards, Detail: "workflow name"}
 	}
 	switch w.Allowlist {
@@ -422,8 +433,12 @@ func checkP14(w World) Row {
 	if !w.AuthFormOK || !w.LsRemoteOK {
 		return Row{Check: checkPrior, Detail: "ls-remote auth failed"}
 	}
+	prefix := w.RefPrefix
+	if prefix == "" {
+		prefix = RefPrefix
+	}
 	for _, ref := range w.RemoteRefs {
-		if strings.HasPrefix(ref, "refs/heads/"+RefPrefix) || strings.HasPrefix(ref, RefPrefix) {
+		if strings.HasPrefix(ref, "refs/heads/"+prefix) || strings.HasPrefix(ref, prefix) {
 			return Row{Check: checkPrior, Detail: "existing ref"}
 		}
 	}
@@ -431,7 +446,7 @@ func checkP14(w World) Row {
 		return Row{Check: checkPrior, Detail: fmt.Sprintf("GET /pulls HTTP %d", w.PullsStatus)}
 	}
 	for _, head := range w.PullHeads {
-		if strings.HasPrefix(head, RefPrefix) {
+		if strings.HasPrefix(head, prefix) {
 			return Row{Check: checkPrior, Detail: "existing pr"}
 		}
 	}

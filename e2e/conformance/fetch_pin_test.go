@@ -1,4 +1,4 @@
-package dreaminglive
+package conformance
 
 import (
 	"crypto/rand"

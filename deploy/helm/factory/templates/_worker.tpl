@@ -122,8 +122,16 @@ data:
 {{- $root := index . 0 -}}
 {{- $worker := index . 1 -}}
 {{- $kb := $worker.kubernetesBackend -}}
-{{- if and $worker.proof (or $kb.setupCommand $kb.teardownCommand) -}}
-{{- fail (printf "proof pool %s cannot set setupCommand or teardownCommand" $worker.name) -}}
+{{- if hasKey $worker "proof" -}}
+{{- fail "workers[].proof is gone; set securityProfile: locked" -}}
+{{- end -}}
+{{- $profile := $worker.securityProfile | default "" | toString -}}
+{{- if and (ne $profile "") (ne $profile "standard") (ne $profile "locked") -}}
+{{- fail (printf "workers[].securityProfile %q is not locked or standard" $profile) -}}
+{{- end -}}
+{{- $locked := eq $profile "locked" -}}
+{{- if and $locked (or $kb.setupCommand $kb.teardownCommand) -}}
+{{- fail (printf "locked worker %s cannot set setupCommand or teardownCommand" $worker.name) -}}
 {{- end -}}
 worker_id: {{ required "workers[].workerId is required" $worker.workerId | quote }}
 cleanup: {{ $worker.cleanup }}
@@ -144,11 +152,11 @@ backend:
     {{- if $kb.sidecarImage }}
     sidecar_image: {{ $kb.sidecarImage | quote }}
     {{- end }}
-    {{- if and (not $worker.proof) $kb.setupCommand }}
+    {{- if and (not $locked) $kb.setupCommand }}
     setup_command: |-
       {{- $kb.setupCommand | nindent 6 }}
     {{- end }}
-    {{- if and (not $worker.proof) $kb.teardownCommand }}
+    {{- if and (not $locked) $kb.teardownCommand }}
     teardown_command: |-
       {{- $kb.teardownCommand | nindent 6 }}
     {{- end }}

@@ -249,9 +249,10 @@ The dispatch command's job is to hand the payload to a runtime and return quickl
   non-empty. The assignment env does not clear that value. Default Helm
   `workers[].kubernetesBackend` does not set `setupCommand`. The
   `deploy/worker/kubernetes.example.yaml` sample omits both commands. A Helm
-  worker with `proof: true` fails to render if `setupCommand` or
+  worker with `securityProfile: locked` fails to render if `setupCommand` or
   `teardownCommand` is set, and the rendered config has neither key. A
-  worker without `proof` still renders a configured command.
+  worker with no profile, or `standard`, still renders a configured command.
+  `workers[].proof` is not a chart field.
   `FACTORY_PRE_HARNESS_SETUP=disabled` does not stop that configured command.
   The checkout SHA is not an attestation that role files belong to that commit.
   An evidence run asks factoryd for one disposable database and login.

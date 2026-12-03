@@ -1,4 +1,4 @@
-package dreaminglive
+package conformance
 
 import (
 	"context"
@@ -37,7 +37,7 @@ func FetchPin(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	inst, status, _, _, _, instErr := installationDoc(ctx, appID, key)
+	inst, status, _, _, _, instErr := installationDoc(ctx, appID, key, roleRepo())
 	if instErr != nil || status != http.StatusOK {
 		return fmt.Errorf("installation HTTP %d", status)
 	}

@@ -1,4 +1,4 @@
-package dreaminglive
+package conformance
 
 import (
 	"os"
@@ -48,7 +48,7 @@ func TestWorkflowSplitsSecretsFromSeats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(root, ".github/workflows/dreaming-live.yml"))
+	raw, err := os.ReadFile(filepath.Join(root, ".github/workflows/conformance-live.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,8 +85,8 @@ func TestWorkflowSplitsSecretsFromSeats(t *testing.T) {
 			t.Fatal("driver or harness step references a secret")
 		}
 	}
-	for _, banned := range []string{"factory-harness", "chain.sh", "run.sh", "dreamingpreflight publish"} {
-		if strings.Contains(publish, banned) && banned != "dreamingpreflight publish" {
+	for _, banned := range []string{"factory-harness", "chain.sh", "run.sh"} {
+		if strings.Contains(publish, banned) {
 			t.Fatalf("publish job contains %s", banned)
 		}
 	}
@@ -106,7 +106,7 @@ func TestFetchCommandsCarryCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(root, ".github/workflows/dreaming-live.yml"))
+	raw, err := os.ReadFile(filepath.Join(root, ".github/workflows/conformance-live.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,17 +123,17 @@ func TestFetchCommandsCarryCredentials(t *testing.T) {
 	if strings.Contains(publish, "git fetch") && !strings.Contains(publish, "credential.helper") {
 		t.Fatal("publish fetch dropped its credential")
 	}
-	if !strings.Contains(publish, "dreamingpreflight publish") {
+	if !strings.Contains(publish, "cmd/conform publish") {
 		t.Fatal("publish job does not run the publisher")
 	}
-	src, err := os.ReadFile(filepath.Join(root, "deploy/dreaming-live/fetch_pin.go"))
+	src, err := os.ReadFile(filepath.Join(root, "e2e/conformance/fetch_pin.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(src), "credential.helper=!") {
 		t.Fatal("fetch helper was dropped")
 	}
-	pub, err := os.ReadFile(filepath.Join(root, "deploy/dreaming-live/artifact.go"))
+	pub, err := os.ReadFile(filepath.Join(root, "e2e/conformance/artifact.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestWorkflowDoesNotUploadPinCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(root, ".github/workflows/dreaming-live.yml"))
+	raw, err := os.ReadFile(filepath.Join(root, ".github/workflows/conformance-live.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}

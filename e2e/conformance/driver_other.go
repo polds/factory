@@ -1,6 +1,6 @@
 //go:build !linux
 
-package dreaminglive
+package conformance
 
 import "errors"
 

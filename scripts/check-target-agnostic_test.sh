@@ -23,7 +23,7 @@ fail() {
 new_tree() {
   cleanup
   tmpdir="$(mktemp -d)"
-  mkdir -p "${tmpdir}/internal" "${tmpdir}/cmd"
+  mkdir -p "${tmpdir}/internal" "${tmpdir}/cmd" "${tmpdir}/.github/workflows" "${tmpdir}/deploy/helm"
 }
 
 write_file() {
@@ -216,6 +216,24 @@ expect_missing_root() {
 expect_missing_root "neither scan root" none
 expect_missing_root "only internal" internal
 expect_missing_root "only cmd" cmd
+
+new_tree
+write_file "internal/pkg/ok.go" "$(printf 'package pkg\n')"
+write_file "cmd/tool/main.go" "$(printf 'package main\n')"
+write_file ".github/workflows/bad.yml" "$(printf 'name: bad\n# dreaming\n')"
+run_check "${tmpdir}"
+expect_exit 1 "workflow dreaming"
+expect_exact ".github/workflows/bad.yml:2" "workflow dreaming"
+printf 'ok %s\n' "workflow dreaming"
+
+new_tree
+write_file "internal/pkg/ok.go" "$(printf 'package pkg\n')"
+write_file "cmd/tool/main.go" "$(printf 'package main\n')"
+write_file "deploy/helm/bad.yaml" "$(printf 'marker: dreaming\n')"
+run_check "${tmpdir}"
+expect_exit 1 "helm dreaming"
+expect_exact "deploy/helm/bad.yaml:1" "helm dreaming"
+printf 'ok %s\n' "helm dreaming"
 
 run_check "${repo}"
 expect_exit 0 "real tree"

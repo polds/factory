@@ -1,4 +1,4 @@
-package dreaminglive
+package conformance
 
 import (
 	"context"
@@ -29,7 +29,7 @@ func RunOffline(ctx context.Context, outPath string) error {
 	if err != nil {
 		return err
 	}
-	workflow, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "dreaming-live.yml"))
+	workflow, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "conformance-live.yml"))
 	if err != nil {
 		return err
 	}

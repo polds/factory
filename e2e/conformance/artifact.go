@@ -1,4 +1,4 @@
-package dreaminglive
+package conformance
 
 import (
 	"bytes"
@@ -206,7 +206,7 @@ func PublishFromDir(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	inst, status, _, _, _, instErr := installationDoc(ctx, appID, key)
+	inst, status, _, _, _, instErr := installationDoc(ctx, appID, key, activeRepo())
 	if instErr != nil || status != http.StatusOK {
 		return fmt.Errorf("installation HTTP %d", status)
 	}
@@ -232,12 +232,12 @@ func PublishFromDir(ctx context.Context, dir string) error {
 }
 
 func mintWriteToken(ctx context.Context, key *rsa.PrivateKey, appID, inst int64) (mintedToken, error) {
-	body := []byte(`{"repositories":["dreaming"],"permissions":{"contents":"write","metadata":"read","pull_requests":"write"}}`)
+	body := []byte(fmt.Sprintf(`{"repositories":[%q],"permissions":{"contents":"write","metadata":"read","pull_requests":"write"}}`, repoName(activeRepo())))
 	return mintInstallationToken(ctx, key, appID, inst, body)
 }
 
 func mintPinReadToken(ctx context.Context, key *rsa.PrivateKey, appID, inst int64) (mintedToken, error) {
-	body := []byte(`{"repositories":["dreaming"],"permissions":{"contents":"read"}}`)
+	body := []byte(fmt.Sprintf(`{"repositories":[%q],"permissions":{"contents":"read"}}`, repoName(roleRepo())))
 	return mintInstallationToken(ctx, key, appID, inst, body)
 }
 
@@ -320,22 +320,22 @@ func pushDraft(ctx context.Context, dir string, manifest ChainManifest, token, h
 	if err := git("-c", "credential.helper=", "bundle", "unbundle", filepath.Join(dir, "head.bundle")); err != nil {
 		return err
 	}
-	remote := "https://github.com/" + DreamingRepo + ".git"
+	remote := "https://github.com/" + activeRepo() + ".git"
 	if githubBase() != "https://api.github.com" {
-		remote = strings.TrimRight(githubBase(), "/") + "/northstar-ai-labs/dreaming.git"
+		remote = strings.TrimRight(githubBase(), "/") + "/" + activeRepo() + ".git"
 	}
-	ref := "refs/heads/" + RefPrefix + "artifact"
+	ref := "refs/heads/" + activeRefPrefix() + "artifact"
 	if err := git(credentialGitArgs(helperPath, "push", remote, manifest.Head+":"+ref)...); err != nil {
 		return err
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"title": "Factory: DB-backed tenant-isolation tests (#454)",
-		"head":  RefPrefix + "artifact",
+		"head":  activeRefPrefix() + "artifact",
 		"base":  "main",
 		"draft": true,
 		"body":  "Head " + manifest.Head + "\nPin " + manifest.Pin + "\nRefs #454\nDraft by Factory; human review required; Factory will not merge.\n",
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, githubBase()+"/repos/"+DreamingRepo+"/pulls", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, githubBase()+"/repos/"+activeRepo()+"/pulls", bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}

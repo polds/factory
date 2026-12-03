@@ -1,4 +1,4 @@
-package dreaminglive
+package conformance
 
 import (
 	"bytes"
@@ -120,7 +120,7 @@ func TestDriverKernelAncestors(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(t.TempDir(), "zzdriver")
-	build := exec.Command("go", "build", "-o", bin, "./deploy/dreaming-live/cmd/dreamingpreflight")
+	build := exec.Command("go", "build", "-o", bin, "./e2e/conformance/cmd/conform")
 	build.Dir = root
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %s", out)

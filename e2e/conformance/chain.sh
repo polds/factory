@@ -12,6 +12,6 @@ fi
 exec 3<"${file}"
 rm -f "${file}"
 export FACTORY_MODEL_KEY_FD=3
-export FACTORY_CHAIN_OUT="${FACTORY_CHAIN_OUT:-${root}/spike/dreaming/.work/chain-out}"
+export FACTORY_CHAIN_OUT="${FACTORY_CHAIN_OUT:-${root}/e2e/conformance/.work/chain-out}"
 cd "${root}"
-exec "${root}/spike/dreaming/preflight.sh" chain
+exec "${root}/e2e/conformance/preflight.sh" chain

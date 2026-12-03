@@ -16,9 +16,13 @@ scan() {
     echo "evidence dir missing" >&2
     exit 1
   fi
-  if [[ -n "${RUNNER_TEMP:-}" && "${dest}" == "${RUNNER_TEMP}/dreaming-src"* ]]; then
-    echo "refusing to scan the role checkout as evidence" >&2
-    exit 1
+  if [[ -n "${RUNNER_TEMP:-}" ]]; then
+    case "${dest}" in
+      "${RUNNER_TEMP}/dreaming-src"* | "${RUNNER_TEMP}/role-src"*)
+        echo "refusing to scan the role checkout as evidence" >&2
+        exit 1
+        ;;
+    esac
   fi
   local hit
   hit="$(grep -R -l -E -e 'ghs_' -e 'ghp_' -e 'github_pat_' -e '(^|[^A-Za-z0-9])sk-' -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'synthetic-seat-marker' "${dest}" || true)"
@@ -48,12 +52,13 @@ case "${mode}" in
     ;;
 esac
 
-if [[ "${CONFIRM:-}" != "dreaming-live-454" ]]; then
+if [[ "${CONFIRM:-}" != "factory-live" ]]; then
   echo "guard refused" >&2
   exit 1
 fi
 
-export FACTORY_PUBLISH_DRAFT_REPO="${FACTORY_PUBLISH_DRAFT_REPO:-northstar-ai-labs/dreaming}"
-export FACTORY_ROLE_SOURCE="${FACTORY_ROLE_SOURCE:-${RUNNER_TEMP:-/tmp}/dreaming-src}"
+if [[ -z "${FACTORY_ROLE_SOURCE:-}" ]]; then
+  export FACTORY_ROLE_SOURCE="${RUNNER_TEMP:-/tmp}/role-src"
+fi
 
-exec "${root}/spike/dreaming/preflight.sh" "${mode}"
+exec "${root}/e2e/conformance/preflight.sh" "${mode}"

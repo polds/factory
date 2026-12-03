@@ -17,5 +17,5 @@ esac
 
 bin="$(mktemp)"
 trap 'rm -f "${bin}"' EXIT
-go build -o "${bin}" ./deploy/dreaming-live/cmd/dreamingpreflight
+go build -o "${bin}" ./e2e/conformance/cmd/conform
 exec "${bin}" "${mode}"

@@ -249,13 +249,13 @@ workers:
       extraLabels: {}
       podTemplate: {}
       preflightResources: {}
-  - name: proof
+  - name: locked
     enabled: true
-    proof: true
+    securityProfile: locked
     backend: kubernetes
     replicas: 1
-    workerId: proof-worker
-    pool: proof
+    workerId: locked-worker
+    pool: locked
     maxConcurrentTasks: 1
     logLevel: info
     cleanup: true

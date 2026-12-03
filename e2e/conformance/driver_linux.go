@@ -1,6 +1,6 @@
 //go:build linux
 
-package dreaminglive
+package conformance
 
 import (
 	"os"
@@ -59,8 +59,11 @@ func driverAllowEnv(src []string) []string {
 		"FACTORY_S3_SECRET_KEY": true, "FACTORY_S3_REGION": true, "FACTORY_S3_FORCE_PATH_STYLE": true,
 		"FACTORY_EVIDENCE_PACKAGE": true, "FACTORY_EVIDENCE_MUTATION": true,
 		"FACTORY_HTTP_ADDR": true, "FACTORY_DEFINITION_PATH": true,
-		"ROLE_BLOBS": true, "DREAMING_PIN": true, "PREFLIGHT_JOB_FILE": true,
-		"CONFIRM": true, "MODE": true,
+		"ROLE_BLOBS": true, "DREAMING_PIN": true, "ROLE_PIN": true, "ROLE_REPO": true,
+		"FACTORY_REF_PREFIX": true, "FACTORY_ISSUE_KEY": true,
+		"FACTORY_DEFINITION": true, "FACTORY_SECOND_DEFINITION": true,
+		"PREFLIGHT_JOB_FILE": true,
+		"CONFIRM":            true, "MODE": true,
 		"M1_OPENAI_BASE_URL": true, "M6_GITHUB_APP_ID": true,
 		"PWD": true,
 	}

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Fail when non-test internal/ or cmd/ contains a target-denylist token.
-# Roots stay internal/ and cmd/ until TA-5. See docs/16.
+# Fail when a scanned file contains a target-denylist token.
+# Roots are internal/, cmd/, .github/workflows/, and deploy/helm/.
+# examples/ and e2e/ stay unscanned. See docs/16.
 #
 # Symlinks under those roots are not followed and their target text is
 # not read. Each symlink is reported as "<path>: symlink not allowed"
@@ -57,10 +58,11 @@ if [[ "${#needles[@]}" -eq 0 ]]; then
   exit 1
 fi
 
-# Both roots are required. A missing directory is a broken tree, not an
-# empty scan: docs/16 scans every non-test file under internal/ and cmd/.
+# Every root is required. A missing directory is a broken tree, not an
+# empty scan.
+scan_roots=(internal cmd .github/workflows deploy/helm)
 missing=0
-for scan_root in internal cmd; do
+for scan_root in "${scan_roots[@]}"; do
   if [[ ! -d "${root}/${scan_root}" ]]; then
     printf 'missing scan root: %s\n' "${root}/${scan_root}" >&2
     missing=1
@@ -82,7 +84,7 @@ printf '%s\n' "${needles[@]}" >"${needle_file}"
 # Direct migrations SQL is skipped by its parent directory, not by -path,
 # because a find '*' matches '/'.
 status=0
-find "${root}/internal" "${root}/cmd" \
+find "${root}/internal" "${root}/cmd" "${root}/.github/workflows" "${root}/deploy/helm" \
   -type d -name testdata -prune -o \
   -type l -print0 >"${link_file}"
 sort -z -o "${sorted_file}" "${link_file}"
@@ -92,7 +94,7 @@ while IFS= read -r -d '' link; do
   status=1
 done <"${sorted_file}"
 
-find "${root}/internal" "${root}/cmd" \
+find "${root}/internal" "${root}/cmd" "${root}/.github/workflows" "${root}/deploy/helm" \
   -type d -name testdata -prune -o \
   -type f \
   ! -name '*_test.go' \

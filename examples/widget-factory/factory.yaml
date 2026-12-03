@@ -1,0 +1,36 @@
+schemaVersion: v1alpha1
+name: widget
+repositories:
+  - { codeForge: GITHUB, owner: example, name: widget }
+roleSource:
+  repo: { codeForge: GITHUB, owner: example, name: widget }
+  roster: { path: team/roster.yaml }
+  seats:
+    pathTemplate: "team/roles/{slug}/{file}"
+    files: [ROLE.md]
+native:
+  limits: { maxDepth: 8, absoluteMaxDepth: 8 }
+  root: lead
+  implementer: worker
+  reviewer: reviewer
+  seats: [lead, worker, reviewer]
+budget:
+  ceilingCents: 900
+publish:
+  enabled: true
+  repo: { codeForge: GITHUB, owner: example, name: widget }
+  issueKey: widget#1
+  refPrefix: factory/draft-
+evidence:
+  package: ./widgetcheck
+  mutation: widgetcheck/widget_test.go
+  sentinel: factoryEvidencePass
+  break: factoryEvidenceFail
+inference:
+  rates:
+    prompt_byte_cap: 8192
+    max_tokens: 1024
+    models:
+      - name: widget-model
+        input_cost_per_token: "0.000001"
+        output_cost_per_token: "0.000002"

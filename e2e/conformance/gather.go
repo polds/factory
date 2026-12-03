@@ -1,4 +1,4 @@
-package dreaminglive
+package conformance
 
 import (
 	"bytes"
@@ -59,7 +59,7 @@ func gather(ctx context.Context, mode string) (World, []string, error) {
 	if err != nil {
 		return World{}, nil, err
 	}
-	workflow, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "dreaming-live.yml"))
+	workflow, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "conformance-live.yml"))
 	if err != nil {
 		return World{}, nil, err
 	}
@@ -77,16 +77,19 @@ func gather(ctx context.Context, mode string) (World, []string, error) {
 			"M6_GITHUB_APP_ID":          strings.TrimSpace(os.Getenv("M6_GITHUB_APP_ID")) != "",
 			"M6_GITHUB_APP_PRIVATE_KEY": strings.TrimSpace(os.Getenv("M6_GITHUB_APP_PRIVATE_KEY")) != "",
 		},
-		Confirm:     strings.TrimSpace(os.Getenv("CONFIRM")),
-		Mode:        mode,
-		PublishRepo: envDefault("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo),
-		Purposes:    purposesFromConfig(),
-		SecretNames: jobSecretNames(),
-		Tests:       map[string]string{},
-		Allowlist:   "absent",
-		Price:       harness.SpendPrice{},
-		FallbackOK:  false,
-		Now:         time.Now(),
+		Confirm:         strings.TrimSpace(os.Getenv("CONFIRM")),
+		Mode:            mode,
+		PublishRepo:     activeRepo(),
+		WantPublishRepo: activeRepo(),
+		RefPrefix:       activeRefPrefix(),
+		ReadRepoName:    repoName(roleRepo()),
+		Purposes:        purposesFromConfig(),
+		SecretNames:     jobSecretNames(),
+		Tests:           map[string]string{},
+		Allowlist:       "absent",
+		Price:           harness.SpendPrice{},
+		FallbackOK:      false,
+		Now:             time.Now(),
 	}
 	applyJobFile(&world)
 	if err := fillGit(&world); err != nil {
@@ -132,7 +135,7 @@ func fillGit(world *World) error {
 	}
 	world.Shallow = strings.TrimSpace(string(shallow)) == "true"
 	world.FetchDepthZero = strings.Contains(world.Workflow, "fetch-depth: 0") && !world.Shallow
-	d6c, err := git("rev-list", "-1", "HEAD", "--", "deploy/dreaming-live/preflight.go").Output()
+	d6c, err := git("rev-list", "-1", "HEAD", "--", "e2e/conformance/preflight.go").Output()
 	if err != nil {
 		d6c = []byte{}
 	}
@@ -162,7 +165,7 @@ func fillGitHub(ctx context.Context, world *World, needles *[]string) error {
 	if world.AppStatus == http.StatusUnauthorized {
 		return nil
 	}
-	inst, status, slug, perms, covers, installErr := installationDoc(ctx, appID, key)
+	inst, status, slug, perms, covers, installErr := installationDoc(ctx, appID, key, activeRepo())
 	world.AppStatus = status
 	if installErr == nil {
 		world.InstallationID = inst
@@ -189,7 +192,7 @@ func mintReadToken(ctx context.Context, key *rsa.PrivateKey, appID, inst int64) 
 	if err != nil {
 		return mintedToken{}, err
 	}
-	body := []byte(`{"repositories":["dreaming"],"permissions":{"contents":"read","metadata":"read","issues":"read","pull_requests":"read"}}`)
+	body := []byte(fmt.Sprintf(`{"repositories":[%q],"permissions":{"contents":"read","metadata":"read","issues":"read","pull_requests":"read"}}`, repoName(roleRepo())))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, githubBase()+"/app/installations/"+strconv.FormatInt(inst, 10)+"/access_tokens", bytes.NewReader(body))
 	if err != nil {
 		return mintedToken{}, err
@@ -250,7 +253,7 @@ func recordRead(ctx context.Context, world *World, needles *[]string, tok minted
 	// The token stays in http.extraheader. The directory is not uploaded.
 	// A failed checkout leaves the directory off the pin. P5 then fails closed.
 	_ = checkoutDreaming(ctx, header, remote, strings.TrimSpace(os.Getenv("FACTORY_ROLE_SOURCE")), dreamingPin())
-	refs, remoteErr := LsRemote(ctx, remote, header, RefPrefix)
+	refs, remoteErr := LsRemote(ctx, remote, header, activeRefPrefix())
 	world.LsRemoteOK = remoteErr == nil
 	if remoteErr == nil {
 		world.RemoteRefs = refs
@@ -263,7 +266,7 @@ func recordRead(ctx context.Context, world *World, needles *[]string, tok minted
 func listPullHeads(ctx context.Context, token string) (int, []string) {
 	var heads []string
 	for page := 1; page <= 50; page++ {
-		path := fmt.Sprintf("/repos/%s/pulls?state=all&per_page=100&page=%d", DreamingRepo, page)
+		path := fmt.Sprintf("/repos/%s/pulls?state=all&per_page=100&page=%d", activeRepo(), page)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, githubBase()+path, nil)
 		if err != nil {
 			return http.StatusBadRequest, nil
@@ -288,7 +291,7 @@ func listPullHeads(ctx context.Context, token string) (int, []string) {
 			return res.StatusCode, nil
 		}
 		for _, item := range batch {
-			if strings.HasPrefix(item.Head.Ref, RefPrefix) {
+			if strings.HasPrefix(item.Head.Ref, activeRefPrefix()) {
 				heads = append(heads, item.Head.Ref)
 			}
 		}
@@ -300,18 +303,18 @@ func listPullHeads(ctx context.Context, token string) (int, []string) {
 }
 
 func fillReadFacts(ctx context.Context, world *World, token string) {
-	issue, status := getJSON(ctx, "/repos/"+DreamingRepo+"/issues/454", token)
+	issue, status := getJSON(ctx, "/repos/"+activeRepo()+"/issues/"+activeIssueNumber(), token)
 	world.IssueOpen = status == http.StatusOK && stringField(issue, "state") == "open"
 	world.IssueTitle = stringField(issue, "title")
-	repo, repoStatus := getJSON(ctx, "/repos/"+DreamingRepo, token)
+	repo, repoStatus := getJSON(ctx, "/repos/"+activeRepo(), token)
 	if repoStatus == http.StatusOK {
 		world.DefaultBranch = stringField(repo, "default_branch")
 	}
 	pin := dreamingPin()
-	commitStatus := httpStatus(ctx, "/repos/"+DreamingRepo+"/commits/"+pin, token)
+	commitStatus := httpStatus(ctx, "/repos/"+activeRepo()+"/commits/"+pin, token)
 	world.PinExists = commitStatus == http.StatusOK
 	if world.DefaultBranch != "" {
-		cmp, cmpStatus := getJSON(ctx, "/repos/"+DreamingRepo+"/compare/"+pin+"..."+world.DefaultBranch, token)
+		cmp, cmpStatus := getJSON(ctx, "/repos/"+activeRepo()+"/compare/"+pin+"..."+world.DefaultBranch, token)
 		state := stringField(cmp, "status")
 		world.PinIsAncestor = cmpStatus == http.StatusOK && (state == "ahead" || state == "identical")
 	}
@@ -385,12 +388,12 @@ func draftRows(ctx context.Context) (int, error) {
 	return 0, err
 }
 
-func installationDoc(ctx context.Context, appID int64, key *rsa.PrivateKey) (int64, int, string, map[string]string, bool, error) {
+func installationDoc(ctx context.Context, appID int64, key *rsa.PrivateKey, repo string) (int64, int, string, map[string]string, bool, error) {
 	jwt, err := appJWT(appID, key)
 	if err != nil {
 		return 0, http.StatusUnauthorized, "", nil, false, err
 	}
-	doc, status := getJSON(ctx, "/repos/"+DreamingRepo+"/installation", jwt)
+	doc, status := getJSON(ctx, "/repos/"+repo+"/installation", jwt)
 	if status != http.StatusOK {
 		return 0, status, "", nil, false, nil
 	}
@@ -440,10 +443,63 @@ func b64(v any) (string, error) {
 }
 
 func dreamingGitRemote() string {
+	repo := roleRepo()
 	if githubBase() == "https://api.github.com" {
-		return "https://github.com/" + DreamingRepo + ".git"
+		return "https://github.com/" + repo + ".git"
 	}
-	return strings.TrimRight(githubBase(), "/") + "/northstar-ai-labs/dreaming.git"
+	return strings.TrimRight(githubBase(), "/") + "/" + repo + ".git"
+}
+
+func activeRepo() string {
+	if repo := oneRepo(os.Getenv("FACTORY_PUBLISH_DRAFT_REPO")); repo != "" {
+		return repo
+	}
+	if repo := oneRepo(os.Getenv("ROLE_REPO")); repo != "" {
+		return repo
+	}
+	return DreamingRepo
+}
+
+func roleRepo() string {
+	if repo := oneRepo(os.Getenv("ROLE_REPO")); repo != "" {
+		return repo
+	}
+	return activeRepo()
+}
+
+func oneRepo(raw string) string {
+	repo := strings.TrimSpace(raw)
+	if strings.Count(repo, "/") != 1 || strings.Contains(repo, " ") {
+		return ""
+	}
+	return repo
+}
+
+func repoName(repo string) string {
+	_, name, ok := strings.Cut(repo, "/")
+	if !ok || name == "" {
+		return repo
+	}
+	return name
+}
+
+func activeRefPrefix() string {
+	if prefix := strings.TrimSpace(os.Getenv("FACTORY_REF_PREFIX")); prefix != "" {
+		return prefix
+	}
+	return RefPrefix
+}
+
+func activeIssueNumber() string {
+	key := strings.TrimSpace(os.Getenv("FACTORY_ISSUE_KEY"))
+	if key == "" {
+		key = "dreaming#454"
+	}
+	_, num, ok := strings.Cut(key, "#")
+	if !ok || num == "" {
+		return "454"
+	}
+	return num
 }
 
 func githubBase() string {
@@ -553,8 +609,10 @@ func p14Only(report Report) bool {
 }
 
 func dreamingPin() string {
-	if pin := strings.TrimSpace(os.Getenv("DREAMING_PIN")); len(pin) == 40 {
-		return pin
+	for _, key := range []string{"ROLE_PIN", "DREAMING_PIN"} {
+		if pin := strings.TrimSpace(os.Getenv(key)); len(pin) == 40 {
+			return pin
+		}
 	}
 	return DreamingPin
 }

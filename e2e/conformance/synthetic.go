@@ -1,4 +1,4 @@
-package dreaminglive
+package conformance
 
 import (
 	"crypto/sha1"
@@ -9,8 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-
-	yaml "go.yaml.in/yaml/v3"
 
 	"github.com/polds/factory/internal/definition"
 )
@@ -30,25 +28,45 @@ type SeatFile struct {
 	Model           string   `yaml:"model"`
 }
 
-// LoadSeats reads spike/dreaming/definition/seats.yaml.
+// LoadSeats reads examples/dreaming-definition/factory.yaml.
 func LoadSeats() (SeatFile, error) {
-	raw, err := os.ReadFile(filepath.Join(mustModuleRoot(), "spike", "dreaming", "definition", "seats.yaml"))
-	if err != nil {
-		return SeatFile{}, err
+	dir := filepath.Join(mustModuleRoot(), "examples", "dreaming-definition")
+	tree, diags := definition.LoadDir(dir)
+	if tree == nil {
+		return SeatFile{}, fmt.Errorf("definition %s", dir)
 	}
-	var doc SeatFile
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return SeatFile{}, err
+	for _, diag := range diags {
+		if diag.Severity == definition.SeverityError {
+			return SeatFile{}, fmt.Errorf("%s:%d: %s", diag.File, diag.Line, diag.Message)
+		}
 	}
-	if doc.Purpose == "" {
-		doc.Purpose = "work"
+	factory := tree.Factory
+	doc := SeatFile{Purpose: "work", SourceReportsTo: OutsideReport}
+	if factory.Native != nil {
+		doc.ProofRoot = factory.Native.Root
+		doc.Implementer = factory.Native.Implementer
+		doc.Reviewer = factory.Native.Reviewer
+		doc.Seats = append([]string{}, factory.Native.Seats...)
+	}
+	if factory.RoleSource != nil {
+		doc.Roster = factory.RoleSource.Roster.Path
+		doc.Files = append([]string{}, factory.RoleSource.Seats.Files...)
+	}
+	if factory.Publish != nil && factory.Publish.Repo != nil {
+		doc.PublishRepo = factory.Publish.Repo.Owner + "/" + factory.Publish.Repo.Name
+	}
+	if factory.Inference != nil && factory.Inference.Rates != nil && len(factory.Inference.Rates.Models) > 0 {
+		doc.Model = factory.Inference.Rates.Models[0].Name
+	}
+	if doc.ProofRoot == "" || doc.Roster == "" || doc.PublishRepo == "" || len(doc.Seats) == 0 || len(doc.Files) == 0 {
+		return SeatFile{}, fmt.Errorf("definition %s is missing seats", dir)
 	}
 	return doc, nil
 }
 
-// LoadGoal reads spike/dreaming/definition/goal-454.md.
+// LoadGoal reads examples/dreaming-definition/goal.md.
 func LoadGoal() (string, error) {
-	raw, err := os.ReadFile(filepath.Join(mustModuleRoot(), "spike", "dreaming", "definition", "goal-454.md"))
+	raw, err := os.ReadFile(filepath.Join(mustModuleRoot(), "examples", "dreaming-definition", "goal.md"))
 	if err != nil {
 		return "", err
 	}
