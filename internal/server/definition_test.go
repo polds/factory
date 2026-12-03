@@ -139,6 +139,43 @@ func TestStagingRestartKeepsGrant(t *testing.T) {
 	}
 }
 
+func TestDeletedFactoryDoesNotReclaimGrant(t *testing.T) {
+	e := boot(t, bootOpts{configure: appMode(t)})
+	ctx := context.Background()
+	a, err := e.srv.store.GetFactory(ctx, "m2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := e.srv.cfg.BootstrapSecrets["GH_TOKEN"]
+	if ghToken(t, e, a.ID) != want {
+		t.Fatal("create did not bind the bootstrap grant")
+	}
+	for _, stmt := range []string{
+		`UPDATE factories SET current_definition_id = NULL WHERE id = $1`,
+		`DELETE FROM agents WHERE factory_id = $1`,
+		`DELETE FROM runners WHERE factory_id = $1`,
+		`DELETE FROM definitions WHERE factory_id = $1`,
+		`DELETE FROM factory_api_keys WHERE factory_id = $1`,
+		`DELETE FROM factory_budgets WHERE factory_id = $1`,
+		`DELETE FROM factories WHERE id = $1`,
+	} {
+		if _, err := e.raw.Exec(ctx, stmt, a.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restartFromEnv(t, e)
+	c, err := e.srv.store.GetFactory(ctx, "m2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ID == a.ID {
+		t.Fatal("restart reused the deleted factory")
+	}
+	if ghToken(t, e, c.ID) == want {
+		t.Fatalf("new factory %s resolved the bootstrap grant after the stored row was deleted", c.ID)
+	}
+}
+
 func TestPathBootstrapStillBinds(t *testing.T) {
 	env := boot(t, bootOpts{})
 	ctx := context.Background()

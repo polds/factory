@@ -231,9 +231,10 @@ func factoryDeclaredName(dir string) string {
 }
 
 // bindBootstrapSecrets copies FACTORY_BOOTSTRAP_SECRET_* onto the factory id
-// recorded at create. A restart reads that id and copies the grant back onto
-// it. A factory that later takes the name, by rename or by a new insert, does
-// not receive it. With no store, tests bind the named create in memory.
+// recorded in bootstrap_grant. That row has no foreign key, so deleting the
+// factory does not clear it, and a later factory is never claimed. A restart
+// copies the grant back only when that id still exists. With no store, tests
+// bind the named create in memory.
 func (s *Server) bindBootstrapSecrets(ctx context.Context, factoryID, declaredName string, created bool) error {
 	if factoryID == "" || len(s.cfg.BootstrapSecrets) == 0 {
 		return nil
@@ -273,13 +274,20 @@ func (s *Server) restoreBootstrapGrant(ctx context.Context) error {
 	if err != nil || id == "" {
 		return err
 	}
+	var n int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM factories WHERE id = $1`, id).Scan(&n); err != nil {
+		return err
+	}
+	if n != 1 {
+		return nil
+	}
 	s.copyBootstrap(id)
 	return nil
 }
 
 func (s *Server) bootstrapGrantID(ctx context.Context) (string, error) {
 	var id string
-	err := s.db.QueryRow(ctx, `SELECT id FROM factories WHERE bootstrap_grant`).Scan(&id)
+	err := s.db.QueryRow(ctx, `SELECT factory_id FROM bootstrap_grant`).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -291,10 +299,9 @@ func (s *Server) bootstrapGrantID(ctx context.Context) (string, error) {
 
 func (s *Server) claimBootstrapGrant(ctx context.Context, factoryID string) (bool, error) {
 	tag, err := s.db.Exec(ctx, `
-		UPDATE factories
-		SET bootstrap_grant = true
-		WHERE id = $1
-		  AND NOT EXISTS (SELECT 1 FROM factories WHERE bootstrap_grant)`, factoryID)
+		INSERT INTO bootstrap_grant (singleton, factory_id)
+		SELECT TRUE, $1
+		WHERE NOT EXISTS (SELECT 1 FROM bootstrap_grant)`, factoryID)
 	if err != nil {
 		return false, err
 	}
