@@ -9,6 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ErrSecondFactory is returned when pat mode refuses to insert another factory.
+var ErrSecondFactory = errors.New("store: second factory refused")
+
 // ApplyDefinition upserts the factory and replaces its current definition in
 // one transaction. A runner reference that is not part of d fails the foreign
 // key and rolls back, so the previous definition and its agents stay current.
@@ -30,6 +33,24 @@ func (s *Store) ApplyDefinition(ctx context.Context, factoryName string, d Appli
 
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 2))`, "definition:"+factoryName); err != nil {
 		return "", fmt.Errorf("store: apply definition: %w", err)
+	}
+	if d.SingleFactory {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 2))`, "pat-factories"); err != nil {
+			return "", fmt.Errorf("store: apply definition: %w", err)
+		}
+		var existing int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM factories WHERE name = $1`, factoryName).Scan(&existing); err != nil {
+			return "", fmt.Errorf("store: apply definition: %w", err)
+		}
+		if existing == 0 {
+			var n int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM factories`).Scan(&n); err != nil {
+				return "", fmt.Errorf("store: apply definition: %w", err)
+			}
+			if n > 0 {
+				return "", ErrSecondFactory
+			}
+		}
 	}
 	factoryID, err := upsertFactory(ctx, tx, factoryName, d)
 	if err != nil {

@@ -251,14 +251,14 @@ type Agent struct {
 	SpecJSON     json.RawMessage
 }
 
-// AppliedDefinition is a validated tree written in one transaction.
-// An agent whose Runner is absent from Runners fails the runners foreign key
-// and leaves the previous definition in place.
+// AppliedDefinition is one transaction. A missing runner fails the foreign key and leaves the previous definition.
+// SingleFactory refuses to insert a second factory name.
 type AppliedDefinition struct {
 	SchemaVersion    string
 	Alias            string
 	DefinitionSource string
 	GitSHA           string
+	SingleFactory    bool
 	SpecJSON         json.RawMessage
 	Agents           []DefinedAgent
 	Runners          []DefinedRunner

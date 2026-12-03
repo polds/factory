@@ -15,14 +15,14 @@ import (
 func TestTaskEnvDefaultGitIdentity(t *testing.T) {
 	s := &Server{
 		cfg: Config{
-			TaskServerURL: "http://172.17.0.1:8080",
-			Secrets:       map[string]string{"GH_TOKEN": "gh-test"},
+			TaskServerURL:  "http://172.17.0.1:8080",
+			FactorySecrets: map[string]map[string]string{"fac_t": {"GH_TOKEN": "gh-test"}},
 		},
 		loaded: loaded{tree: &definition.Tree{
 			Factory: definition.Factory{Secrets: []string{"GH_TOKEN"}},
 		}},
 	}
-	env, err := s.taskEnv(context.Background(), store.Run{ID: "run_test", Prompt: "edit greet"}, boundAgent{
+	env, err := s.taskEnv(context.Background(), store.Run{ID: "run_test", FactoryID: "fac_t", Prompt: "edit greet"}, boundAgent{
 		agent: definition.Agent{MaxTurns: 3},
 	})
 	if err != nil {
@@ -48,16 +48,16 @@ func TestTaskEnvGitIdentityYieldsToAllowlistedSecret(t *testing.T) {
 	s := &Server{
 		cfg: Config{
 			TaskServerURL: "http://172.17.0.1:8080",
-			Secrets: map[string]string{
+			FactorySecrets: map[string]map[string]string{"fac_t": {
 				"GIT_AUTHOR_NAME":  "Custom",
 				"GIT_AUTHOR_EMAIL": "custom@example.com",
-			},
+			}},
 		},
 		loaded: loaded{tree: &definition.Tree{
 			Factory: definition.Factory{Secrets: []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL"}},
 		}},
 	}
-	env, err := s.taskEnv(context.Background(), store.Run{ID: "run_test", Prompt: "edit greet"}, boundAgent{})
+	env, err := s.taskEnv(context.Background(), store.Run{ID: "run_test", FactoryID: "fac_t", Prompt: "edit greet"}, boundAgent{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,11 +76,11 @@ func TestTaskEnvLiveShapedRedactionKeepsPullURL(t *testing.T) {
 	s := &Server{
 		cfg: Config{
 			TaskServerURL: "http://172.17.0.1:8080",
-			Secrets: map[string]string{
+			FactorySecrets: map[string]map[string]string{"fac_t": {
 				"GH_TOKEN":           token,
 				"DEFINITION_GIT_URL": repo,
 				"GITHUB_API_BASE":    api,
-			},
+			}},
 		},
 		loaded: loaded{tree: &definition.Tree{
 			Factory: definition.Factory{Secrets: []string{
@@ -88,7 +88,7 @@ func TestTaskEnvLiveShapedRedactionKeepsPullURL(t *testing.T) {
 			}},
 		}},
 	}
-	env, err := s.taskEnv(context.Background(), store.Run{ID: "run_test", Prompt: "edit greet"}, boundAgent{
+	env, err := s.taskEnv(context.Background(), store.Run{ID: "run_test", FactoryID: "fac_t", Prompt: "edit greet"}, boundAgent{
 		agent: definition.Agent{MaxTurns: 3},
 	})
 	if err != nil {

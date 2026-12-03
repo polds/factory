@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -18,7 +20,7 @@ const (
 )
 
 // disposableName is the only shape factoryd will create or drop.
-var disposableName = regexp.MustCompile(`^dreamd_[0-9a-f]{32}$`)
+var disposableName = regexp.MustCompile(`^factory_ev_[0-9a-f]{32}$`)
 
 // Disposable is the ledger row for one evidence run. It has no DSN and no password.
 type Disposable struct {
@@ -157,4 +159,76 @@ func scanDisposable(row pgx.Row) (Disposable, error) {
 		return Disposable{}, err
 	}
 	return out, nil
+}
+
+type sqlRunner interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+// dropRetiredEvidence drops databases and roles already stored under the
+// retired prefix, and no other name. Caller must not be inside a transaction.
+func dropRetiredEvidence(ctx context.Context, q sqlRunner) error {
+	pattern, err := retiredNamePattern()
+	if err != nil {
+		return err
+	}
+	rows, err := q.Query(ctx, `
+		SELECT database_name, role_name
+		FROM disposable_databases
+		WHERE database_name ~ $1 AND role_name ~ $1`, pattern)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+			return nil
+		}
+		return err
+	}
+	type pair struct{ db, role string }
+	var drop []pair
+	for rows.Next() {
+		var db, role string
+		if err := rows.Scan(&db, &role); err != nil {
+			rows.Close()
+			return err
+		}
+		drop = append(drop, pair{db, role})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, item := range drop {
+		if _, err := q.Exec(ctx, "DROP DATABASE IF EXISTS "+quoteIdent(item.db)); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, "DROP ROLE IF EXISTS "+quoteIdent(item.role)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func retiredNamePattern() (string, error) {
+	body, err := migrationFS.ReadFile("migrations/0020_factory_scope.sql")
+	if err != nil {
+		return "", err
+	}
+	const mark = "database_name ~ '"
+	text := string(body)
+	i := strings.Index(text, mark)
+	if i < 0 {
+		return "", errors.New("store: retired name pattern missing")
+	}
+	rest := text[i+len(mark):]
+	j := strings.Index(rest, "'")
+	if j <= 0 {
+		return "", errors.New("store: retired name pattern missing")
+	}
+	return rest[:j], nil
+}
+
+func quoteIdent(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }

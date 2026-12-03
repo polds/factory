@@ -817,9 +817,14 @@ func renderStagePrompt(agent definition.Agent, item store.WorkItem, stage string
 }
 
 func (s *Server) redactEnv() map[string]string {
-	env := make(map[string]string, len(s.cfg.Secrets)+1)
+	env := make(map[string]string, len(s.cfg.Secrets)+len(s.cfg.BootstrapSecrets)+1)
 	for name, value := range s.cfg.Secrets {
 		env[name] = value
+	}
+	for name, value := range s.cfg.BootstrapSecrets {
+		if _, ok := env[name]; !ok {
+			env[name] = value
+		}
 	}
 	if s.cfg.InferenceAPIKey != "" {
 		env["OPENAI_API_KEY"] = s.cfg.InferenceAPIKey

@@ -401,7 +401,7 @@ func (s *Server) improvementWorkspace(batch store.ImprovementBatch, agent defini
 }
 
 func (s *Server) definitionURLAllowed(agent definition.Agent) bool {
-	if strings.TrimSpace(s.cfg.Secrets["DEFINITION_GIT_URL"]) != "" {
+	if strings.TrimSpace(s.cfg.Secrets["DEFINITION_GIT_URL"]) != "" || strings.TrimSpace(s.cfg.BootstrapSecrets["DEFINITION_GIT_URL"]) != "" {
 		return true
 	}
 	if namedSecret(agent.Secrets, "DEFINITION_GIT_URL") {

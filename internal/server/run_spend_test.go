@@ -265,6 +265,9 @@ func TestRunSpendHardStop(t *testing.T) {
 	t.Run("role_files_env", func(t *testing.T) {
 		env.srv.cfg.SpendPrice = mustPrice(t, workedPrice())
 		fac, agentID, itemID, inv := nativeLeaseFixture(t, env, "pipe", "spend:rolefiles", store.StagePlanning)
+		if err := env.srv.store.PutFrozenRun(ctx, inv, store.FrozenRun{RatesJSON: json.RawMessage(env.srv.cfg.SpendPrice)}); err != nil {
+			t.Fatal(err)
+		}
 		tree := bundledProof()
 		_, task, err := env.srv.store.OpenNativeTree(ctx, store.OpenTreeInput{
 			FactoryID: fac.ID, InvocationID: inv, AgentID: agentID, WorkItemID: itemID,
@@ -378,6 +381,11 @@ func spendSeats(t *testing.T, env *env, key string, n int) (store.Factory, strin
 	t.Helper()
 	ctx := context.Background()
 	fac, agentID, itemID, inv := nativeLeaseFixture(t, env, "pipe", key, store.StagePlanning)
+	if price := strings.TrimSpace(env.srv.cfg.SpendPrice); price != "" {
+		if err := env.srv.store.PutFrozenRun(ctx, inv, store.FrozenRun{RatesJSON: json.RawMessage(price)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rootID := openServerTree(t, env, fac.ID, inv, agentID, itemID, store.StagePlanning, 4)
 	ids := []string{rootID}
 	if n > 1 {

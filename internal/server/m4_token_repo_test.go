@@ -64,9 +64,10 @@ func TestTaskEnvMintsTokenForRunRepository(t *testing.T) {
 
 	s := appTokenServer(t, srv.URL)
 	env, err := s.taskEnv(context.Background(), store.Run{
-		ID:     "run_01M6F3TY9ZCXW7R0VKNGZQQD71",
-		Repo:   "polds/factory-m7-target",
-		Prompt: "open a pull request",
+		ID:        "run_01M6F3TY9ZCXW7R0VKNGZQQD71",
+		FactoryID: "fac_t",
+		Repo:      "polds/factory-m7-target",
+		Prompt:    "open a pull request",
 	}, boundAgent{agent: definition.Agent{Secrets: []string{"GH_TOKEN"}, MaxTurns: 1}})
 	if err != nil {
 		t.Fatal(err)
@@ -105,9 +106,10 @@ func TestTaskEnvAppTokenRequiresRepository(t *testing.T) {
 	s := appTokenServer(t, srv.URL)
 	for _, repo := range []string{"", "m7-run/ci-41530958795-1/main"} {
 		_, err := s.taskEnv(context.Background(), store.Run{
-			ID:     "run_01M6F3TY9ZCXW7R0VKNGZQQD71",
-			Repo:   repo,
-			Prompt: "open a pull request",
+			ID:        "run_01M6F3TY9ZCXW7R0VKNGZQQD71",
+			FactoryID: "fac_t",
+			Repo:      repo,
+			Prompt:    "open a pull request",
 		}, boundAgent{agent: definition.Agent{Secrets: []string{"GH_TOKEN"}, MaxTurns: 1}})
 		if err == nil || !strings.Contains(err.Error(), "no repository") {
 			t.Fatalf("repo %q err %v", repo, err)
@@ -132,9 +134,15 @@ func appTokenServer(t *testing.T, base string) *Server {
 		cfg: Config{
 			TaskServerURL:   "http://127.0.0.1:9",
 			GitHubTokenMode: tokenModeApp,
-			Secrets:         map[string]string{"GH_TOKEN": "placeholder"},
+			FactorySecrets:  map[string]map[string]string{"fac_t": {"GH_TOKEN": "placeholder"}},
 		},
-		loaded: loaded{tree: &definition.Tree{Factory: definition.Factory{Secrets: []string{"GH_TOKEN"}}}},
-		integ:  m4State{githubApp: app},
+		loaded: loaded{
+			factory: store.Factory{ID: "fac_t"},
+			tree: &definition.Tree{Factory: definition.Factory{
+				Secrets:      []string{"GH_TOKEN"},
+				Repositories: []definition.Repository{{Owner: "polds", Name: "factory-m7-target"}},
+			}},
+		},
+		integ: m4State{githubApp: app},
 	}
 }

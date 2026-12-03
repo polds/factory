@@ -50,10 +50,15 @@ func TestProducedHeadReviewerPipeline(t *testing.T) {
 	tree.SourceCommit = commit
 	env.srv.PutRoleCache(fac.ID, commit, rootDir)
 	t.Setenv("FACTORY_ROLE_SOURCE", rootDir)
-	if env.srv.cfg.Secrets == nil {
-		env.srv.cfg.Secrets = map[string]string{}
+	env.srv.mu.Lock()
+	if env.srv.cfg.FactorySecrets == nil {
+		env.srv.cfg.FactorySecrets = map[string]map[string]string{}
 	}
-	env.srv.cfg.Secrets["GH_TOKEN"] = "gh-synthetic-token"
+	if env.srv.cfg.FactorySecrets[fac.ID] == nil {
+		env.srv.cfg.FactorySecrets[fac.ID] = map[string]string{}
+	}
+	env.srv.cfg.FactorySecrets[fac.ID]["GH_TOKEN"] = "gh-synthetic-token"
+	env.srv.mu.Unlock()
 	snap := env.srv.snapshot()
 	snap.tree.Factory.Secrets = append(snap.tree.Factory.Secrets, "GH_TOKEN")
 
@@ -235,7 +240,6 @@ func TestProducedHeadReviewerPipeline(t *testing.T) {
 	if err := env.raw.QueryRow(ctx, `SELECT pinned_head_sha FROM invocations WHERE id = $1`, invocationID).Scan(&pin); err != nil || pin != bundlePin {
 		t.Fatalf("pin %s %v", pin, err)
 	}
-	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "./oracle")
 	if _, err := env.srv.taskEnv(ctx, oskarRun, bound); err == nil || !strings.Contains(err.Error(), "missing SHA") {
 		t.Fatal(err)
 	}
@@ -249,15 +253,6 @@ func TestProducedHeadReviewerPipeline(t *testing.T) {
 	if err != nil || copiedRow.HeadSHA != tip || copiedRow.HeadSHA == bundlePin {
 		t.Fatalf("copied %+v %v", copiedRow, err)
 	}
-	if _, err := env.srv.taskEnv(ctx, oskarRun, bound); err == nil || !strings.Contains(err.Error(), "FACTORY_EVIDENCE_MUTATION") {
-		t.Fatal(err)
-	}
-	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "")
-	t.Setenv("FACTORY_EVIDENCE_MUTATION", "oracle/oracle.go")
-	if _, err := env.srv.taskEnv(ctx, oskarRun, bound); err == nil || !strings.Contains(err.Error(), "FACTORY_EVIDENCE_PACKAGE") {
-		t.Fatal(err)
-	}
-	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "./oracle")
 	reviewEnv, err := env.srv.taskEnv(ctx, oskarRun, bound)
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +260,7 @@ func TestProducedHeadReviewerPipeline(t *testing.T) {
 	if _, ok := reviewEnv["GH_TOKEN"]; ok || strings.Contains(reviewEnv["FACTORY_SECRET_VALUES"], "gh-synthetic-token") {
 		t.Fatal("reviewer env has GH_TOKEN")
 	}
-	if reviewEnv[harness.EnvTestDSN] == "" || reviewEnv[harness.EnvReviewHead] != tip || reviewEnv[harness.EnvEvidencePackage] != "./oracle" {
+	if reviewEnv[harness.EnvTestDSN] == "" || reviewEnv["DREAMD_TEST_DSN"] != "" || reviewEnv[harness.EnvReviewHead] != tip || reviewEnv[harness.EnvEvidencePackage] != "./oracle" {
 		t.Fatal("reviewer evidence env missing")
 	}
 	reviewAsg := env.srv.assignment(ctx, oskarRun, exec, bound, reviewEnv)

@@ -344,15 +344,19 @@ func (s *Server) mintGitHubToken(ctx context.Context, run store.Run, bound bound
 	if s.integ.githubApp == nil {
 		return "", errors.New("server: github token: app is not configured")
 	}
-	repos := s.tokenRepos(ctx, run)
-	if len(repos) == 0 {
-		return "", errors.New("server: github token: no repository")
+	repos, err := s.mintRepos(ctx, run)
+	if reason := s.mintBlock(ctx, run, repos, err); reason != nil {
+		return "", reason
 	}
 	id, err := s.integ.githubApp.InstallationByRepo(ctx, repos[0])
 	if err != nil {
 		return "", fmt.Errorf("server: github token: %w", err)
 	}
-	tok, err := s.installToken(ctx, id, repos, run, bound, ghclient.DefaultPermissions)
+	perms, err := s.mintPerms(ctx, run, ghclient.DefaultPermissions)
+	if err != nil {
+		return "", err
+	}
+	tok, err := s.installToken(ctx, id, repos, run, bound, perms)
 	if err != nil {
 		return "", fmt.Errorf("server: github token: %w", err)
 	}
@@ -360,6 +364,37 @@ func (s *Server) mintGitHubToken(ctx context.Context, run store.Run, bound bound
 		return "", errors.New("server: github token: empty installation token")
 	}
 	return tok.Value(), nil
+}
+
+func (s *Server) mintBlock(ctx context.Context, run store.Run, repos []string, err error) error {
+	if err != nil {
+		return fmt.Errorf("server: github token: no repository: %w", err)
+	}
+	if len(repos) == 0 {
+		return errors.New("server: github token: no repository")
+	}
+	if err := s.reposAllowed(ctx, run.FactoryID, repos); err != nil {
+		return fmt.Errorf("server: github token: no repository: %w", err)
+	}
+	return nil
+}
+
+func (s *Server) mintRepos(ctx context.Context, run store.Run) ([]string, error) {
+	if _, err := s.roleFilesSeat(ctx, run); err != nil {
+		return nil, err
+	}
+	return s.tokenRepos(ctx, run), nil
+}
+
+func (s *Server) mintPerms(ctx context.Context, run store.Run, fallback func() map[string]string) (func() map[string]string, error) {
+	seat, err := s.roleFilesSeat(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	if seat {
+		return ghclient.ReadPermissions, nil
+	}
+	return fallback, nil
 }
 
 func (s *Server) tokenRepos(ctx context.Context, run store.Run) []string {
@@ -431,5 +466,9 @@ func githubSlug(s string) bool {
 type secretSource struct{ s *Server }
 
 func (a secretSource) Secret(ctx context.Context, name string) (string, error) {
-	return a.s.resolveInjectedSecret(ctx, name)
+	id := webhooks.FactoryIDFromContext(ctx)
+	if id == "" {
+		return "", fmt.Errorf("server: secret %s is not configured", name)
+	}
+	return a.s.resolveFactorySecret(ctx, id, name)
 }

@@ -3,14 +3,18 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/polds/factory/internal/api"
 	"github.com/polds/factory/internal/definition"
+	"github.com/polds/factory/internal/harness"
 	"github.com/polds/factory/internal/store"
 )
 
@@ -31,6 +35,9 @@ type loaded struct {
 }
 
 func (s *Server) applyBoot(ctx context.Context) error {
+	if err := s.restoreBootstrapGrant(ctx); err != nil {
+		return err
+	}
 	if s.apiBacked() {
 		if _, err := os.Stat(filepath.Join(s.cfg.DefinitionPath, "factory.yaml")); err != nil {
 			if os.IsNotExist(err) {
@@ -68,12 +75,24 @@ func (s *Server) applyTree(ctx context.Context, tree *definition.Tree) (string, 
 }
 
 func (s *Server) applyTreeDir(ctx context.Context, tree *definition.Tree, dir string) (string, error) {
+	if err := s.applyDefaultRates(tree); err != nil {
+		return "", err
+	}
 	prev := s.snapshot()
 	applied, err := s.appliedDefinition(tree)
 	if err != nil {
 		return "", err
 	}
+	applied.SingleFactory = s.patMode()
+	_, lookupErr := s.store.GetFactory(ctx, tree.Factory.Name)
+	created := errors.Is(lookupErr, store.ErrNotFound)
+	if lookupErr != nil && !created {
+		return "", lookupErr
+	}
 	id, err := s.store.ApplyDefinition(ctx, tree.Factory.Name, applied)
+	if errors.Is(err, store.ErrSecondFactory) {
+		return "", errors.New("server: FACTORY_GITHUB_TOKEN_MODE=pat refuses a second factory")
+	}
 	if err != nil {
 		return "", err
 	}
@@ -111,7 +130,224 @@ func (s *Server) applyTreeDir(ctx context.Context, tree *definition.Tree, dir st
 	if err := s.syncDefinition(ctx, tree); err != nil {
 		return "", err
 	}
+	if err := s.syncFactoryScope(ctx, fac.ID, tree, dir, created); err != nil {
+		return "", err
+	}
 	return id, nil
+}
+
+func (s *Server) patMode() bool {
+	mode := strings.ToLower(strings.TrimSpace(s.cfg.GitHubTokenMode))
+	return mode == "" || mode == "pat"
+}
+
+func (s *Server) applyDefaultRates(tree *definition.Tree) error {
+	if tree == nil || strings.TrimSpace(s.cfg.DefaultRates) == "" {
+		return nil
+	}
+	if tree.Factory.Inference != nil && tree.Factory.Inference.Rates != nil {
+		return nil
+	}
+	parsed, err := harness.ParseSpendPrice(s.cfg.DefaultRates)
+	if err != nil {
+		return err
+	}
+	rates := &definition.InferenceRates{
+		PromptByteCap: parsed.PromptByteCap,
+		MaxTokens:     parsed.MaxTokens,
+	}
+	for _, model := range parsed.Models {
+		rates.Models = append(rates.Models, definition.ModelRate{
+			Name: model.Name, InputCostPerToken: model.InputCostPerToken,
+			OutputCostPerToken:          model.OutputCostPerToken,
+			CacheCreationInputTokenCost: model.CacheCreationInputTokenCost,
+			InputAbove:                  model.InputAbove, OutputAbove: model.OutputAbove,
+		})
+	}
+	if tree.Factory.Inference == nil {
+		tree.Factory.Inference = &definition.Inference{}
+	}
+	tree.Factory.Inference.Rates = rates
+	return nil
+}
+
+func (s *Server) syncFactoryScope(ctx context.Context, factoryID string, tree *definition.Tree, dir string, created bool) error {
+	if s.store == nil || tree == nil {
+		return nil
+	}
+	if tree.Factory.Budget != nil && tree.Factory.Budget.CeilingCents > 0 {
+		if err := s.store.UpsertFactoryBudget(ctx, factoryID, "", tree.Factory.Budget.CeilingCents); err != nil {
+			return err
+		}
+	}
+	for _, repo := range tree.Factory.Repositories {
+		if repo.CeilingCents <= 0 || repo.Owner == "" || repo.Name == "" {
+			continue
+		}
+		if err := s.store.UpsertFactoryBudget(ctx, factoryID, repo.Owner+"/"+repo.Name, repo.CeilingCents); err != nil {
+			return err
+		}
+	}
+	if _, _, err := s.store.EnsureFactoryKey(ctx, factoryID); err != nil {
+		return err
+	}
+	return s.bindBootstrapSecrets(ctx, factoryID, tree.Factory.Name, created)
+}
+
+// bootstrapName is the factory that receives FACTORY_BOOTSTRAP_SECRET_*.
+// FACTORY_BOOTSTRAP_FACTORY wins. Otherwise the name is the boot definition's
+// factory.yaml name, read once from DefinitionPath.
+func (s *Server) bootstrapName() string {
+	if name := strings.TrimSpace(s.cfg.BootstrapFactory); name != "" {
+		return name
+	}
+	s.mu.Lock()
+	name, read := s.bootDefinitionName, s.bootDefinitionRead
+	s.mu.Unlock()
+	if read {
+		return name
+	}
+	name = factoryDeclaredName(s.cfg.DefinitionPath)
+	s.mu.Lock()
+	if !s.bootDefinitionRead {
+		s.bootDefinitionName = name
+		s.bootDefinitionRead = true
+	} else {
+		name = s.bootDefinitionName
+	}
+	s.mu.Unlock()
+	return name
+}
+
+func factoryDeclaredName(dir string) string {
+	if strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	tree, _ := definition.LoadDir(dir)
+	if tree == nil {
+		return ""
+	}
+	return strings.TrimSpace(tree.Factory.Name)
+}
+
+// bindBootstrapSecrets copies FACTORY_BOOTSTRAP_SECRET_* onto the factory id
+// recorded in bootstrap_grant. That row has no foreign key, so deleting the
+// factory does not clear it, and a later factory is never claimed. A restart
+// copies the grant back only when that id still exists. With no store, tests
+// bind the named create in memory.
+func (s *Server) bindBootstrapSecrets(ctx context.Context, factoryID, declaredName string, created bool) error {
+	if factoryID == "" || len(s.cfg.BootstrapSecrets) == 0 {
+		return nil
+	}
+	if s.db == nil {
+		s.bindBootstrapMemory(factoryID, declaredName, created)
+		return nil
+	}
+	stored, err := s.bootstrapGrantID(ctx)
+	if err != nil {
+		return err
+	}
+	if stored != "" {
+		if stored == factoryID {
+			s.copyBootstrap(stored)
+		}
+		return nil
+	}
+	if !created || strings.TrimSpace(declaredName) != s.bootstrapName() || s.bootstrapName() == "" {
+		return nil
+	}
+	claimed, err := s.claimBootstrapGrant(ctx, factoryID)
+	if err != nil {
+		return err
+	}
+	if claimed {
+		s.copyBootstrap(factoryID)
+	}
+	return nil
+}
+
+func (s *Server) restoreBootstrapGrant(ctx context.Context) error {
+	if s.db == nil || len(s.cfg.BootstrapSecrets) == 0 {
+		return nil
+	}
+	id, err := s.bootstrapGrantID(ctx)
+	if err != nil || id == "" {
+		return err
+	}
+	var n int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM factories WHERE id = $1`, id).Scan(&n); err != nil {
+		return err
+	}
+	if n != 1 {
+		return nil
+	}
+	s.copyBootstrap(id)
+	return nil
+}
+
+func (s *Server) bootstrapGrantID(ctx context.Context) (string, error) {
+	var id string
+	err := s.db.QueryRow(ctx, `SELECT factory_id FROM bootstrap_grant`).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (s *Server) claimBootstrapGrant(ctx context.Context, factoryID string) (bool, error) {
+	tag, err := s.db.Exec(ctx, `
+		INSERT INTO bootstrap_grant (singleton, factory_id)
+		SELECT TRUE, $1
+		WHERE NOT EXISTS (SELECT 1 FROM bootstrap_grant)`, factoryID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+func (s *Server) bindBootstrapMemory(factoryID, declaredName string, created bool) {
+	if !created || strings.TrimSpace(declaredName) != s.bootstrapName() || s.bootstrapName() == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bootstrapFactoryID != "" && s.bootstrapFactoryID != factoryID {
+		return
+	}
+	s.bootstrapFactoryID = factoryID
+	s.copyBootstrapLocked(factoryID)
+}
+
+func (s *Server) copyBootstrap(factoryID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bootstrapFactoryID = factoryID
+	s.copyBootstrapLocked(factoryID)
+}
+
+func (s *Server) copyBootstrapLocked(factoryID string) {
+	next := map[string]map[string]string{}
+	for id, grants := range s.cfg.FactorySecrets {
+		copied := make(map[string]string, len(grants))
+		for name, value := range grants {
+			copied[name] = value
+		}
+		next[id] = copied
+	}
+	grants := next[factoryID]
+	if grants == nil {
+		grants = map[string]string{}
+		next[factoryID] = grants
+	}
+	for name, value := range s.cfg.BootstrapSecrets {
+		if _, exists := grants[name]; !exists {
+			grants[name] = value
+		}
+	}
+	s.cfg.FactorySecrets = next
 }
 
 func (s *Server) snapshot() loaded {
@@ -121,10 +357,19 @@ func (s *Server) snapshot() loaded {
 }
 
 func (s *Server) appliedDefinition(tree *definition.Tree) (store.AppliedDefinition, error) {
+	var rates any
+	if tree.Factory.Inference != nil {
+		rates = tree.Factory.Inference.Rates
+	}
 	spec, err := json.Marshal(map[string]any{
-		"name":    tree.Factory.Name,
-		"secrets": tree.Factory.Secrets,
-		"digest":  tree.Digest,
+		"name":         tree.Factory.Name,
+		"secrets":      tree.Factory.Secrets,
+		"digest":       tree.Digest,
+		"repositories": tree.Factory.Repositories,
+		"publish":      tree.Factory.Publish,
+		"evidence":     tree.Factory.Evidence,
+		"budget":       tree.Factory.Budget,
+		"rates":        rates,
 	})
 	if err != nil {
 		return store.AppliedDefinition{}, err

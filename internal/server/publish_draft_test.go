@@ -24,10 +24,16 @@ import (
 	"github.com/polds/factory/internal/api"
 	"github.com/polds/factory/internal/definition"
 	"github.com/polds/factory/internal/harness"
+	"github.com/polds/factory/internal/invocation"
 	"github.com/polds/factory/internal/store"
 )
 
 const publishToken = "ghs_PUBLISH_TEST_TOKEN_VALUE_NOT_A_SECRET"
+
+const (
+	publishRepo      = "northstar-ai-labs/dreaming"
+	publishRefPrefix = "factory/dreaming-454-"
+)
 
 func TestDraftPublishRequiresReviewerPass(t *testing.T) {
 	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
@@ -62,9 +68,9 @@ func TestDraftPublishRequiresReviewerPass(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fix := preparePublication(t, env, tree, roleDir, tc.name, tc.full, tc.mode)
 			if tc.mode == "repo" {
-				t.Setenv(publishEnvRepo, "other/repo")
-			} else {
-				t.Setenv(publishEnvRepo, publishRepo)
+				env.srv.snapshot().tree.Factory.Publish.Repo = &definition.Repository{Owner: "other", Name: "repo"}
+			} else if env.srv.snapshot().tree != nil && env.srv.snapshot().tree.Factory.Publish != nil {
+				env.srv.snapshot().tree.Factory.Publish.Repo = &definition.Repository{Owner: "northstar-ai-labs", Name: "dreaming"}
 			}
 			if tc.mode != "no-sentinel" && tc.mode != "tool-error" {
 				t.Setenv(harness.EnvEvidenceMutation, "oracle/tenant_test.go")
@@ -295,10 +301,152 @@ func (f pubFix) ref(t *testing.T, env *env) string {
 	return ref
 }
 
+func TestPublishDisabledWritesNoPublication(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Fatal("FACTORY_TEST_DATABASE_URL unset")
+	}
+	env := boot(t, bootOpts{definition: func(t *testing.T) string {
+		return writePipeline(t, 1)
+	}})
+	ctx := context.Background()
+	root := openPublishRoot(t, env, "pipe", "publish-off")
+	if err := env.srv.publishDraft(ctx, "pipe", root); err != nil {
+		t.Fatal(err)
+	}
+	env.srv.mu.Lock()
+	env.srv.loaded.tree.Factory.Publish = &definition.Publish{Enabled: false}
+	env.srv.mu.Unlock()
+	if err := env.srv.publishDraft(ctx, "pipe", root); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := env.raw.QueryRow(ctx, `SELECT count(*) FROM draft_publications`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("disabled publish wrote %d rows", n)
+	}
+}
+
+func TestSecondFactoryPublishRefusesSameIssue(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Fatal("FACTORY_TEST_DATABASE_URL unset")
+	}
+	env, tree, roleDir := bootPublication(t)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.srv.cfg.GitHubTokenMode = tokenModeApp
+	env.srv.cfg.GitHubAppID = 1
+	env.srv.cfg.GitHubAppKey = key
+	ctx := context.Background()
+	fix := preparePublication(t, env, tree, roleDir, "cross-factory", true, "open")
+	fix = finishRoot(t, env, fix, true)
+	other := publishNamed(t, env, "otherpub")
+	fac, err := env.srv.factory(ctx, "pipe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := env.srv.resolvePublish(ctx, fac.ID, fix.invocationID)
+	if err != nil || !plan.enabled {
+		t.Fatal(err)
+	}
+	item, err := env.srv.store.CreateWorkItem(ctx, store.NewWorkItem{
+		FactoryID: other, Source: store.SourceManual, Title: "other publish", Stage: store.StagePlanning,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alien, err := env.srv.store.InsertInvocation(ctx, store.InsertInvocationParams{
+		FactoryID: other, ProfileName: "scan", SourceOccurrenceKey: "alien-publish",
+		CanonicalDigest: "digest-alien", DefinitionDigest: "def", State: invocation.StateAccepted,
+		Intent: "new", Priority: "interactive", WorkItemID: item.ID,
+		PrincipalJSON: json.RawMessage(`{"kind":"api-key","actor":"api-key"}`),
+	})
+	if err != nil || !alien.Created {
+		t.Fatal(err)
+	}
+	const (
+		alienSHA = "cccccccccccccccccccccccccccccccccccccccc"
+		alienRef = "factory/dreaming-454-ALIENONLY"
+		alienURL = "https://github.com/example/alien/pull/909090"
+	)
+	if _, err := env.srv.store.InsertDraftPending(ctx, store.DraftPublication{
+		InvocationID: alien.Row.ID, FactoryID: other, TargetRepo: plan.repo, IssueKey: plan.issueKey,
+		HeadSHA: alienSHA, GitRef: alienRef,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.raw.Exec(ctx, `
+		UPDATE draft_publications
+		SET pr_number = 909090, pr_url = $2, state = 'opened', draft = true
+		WHERE invocation_id = $1`, alien.Row.ID, alienURL); err != nil {
+		t.Fatal(err)
+	}
+	app := &countApp{}
+	env.srv.integ.githubApp = app
+	err = env.srv.publishDraft(ctx, "pipe", fix.rootID)
+	assertReason(t, err, reasonIssue)
+	text := err.Error()
+	for _, leaked := range []string{alienSHA, alienRef, alienURL, "909090"} {
+		if strings.Contains(text, leaked) {
+			t.Fatalf("refusal contains another factory's publication field")
+		}
+	}
+	if app.lookups != 0 {
+		t.Fatalf("mint lookups %d", app.lookups)
+	}
+	var n int
+	if err := env.raw.QueryRow(ctx, `SELECT count(*) FROM draft_publications WHERE invocation_id = $1`, fix.invocationID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("second factory inserted %d rows", n)
+	}
+}
+
+func openPublishRoot(t *testing.T, env *env, factory, key string) string {
+	t.Helper()
+	ctx := context.Background()
+	fac, err := env.srv.factory(ctx, factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := env.srv.store.CreateWorkItem(ctx, store.NewWorkItem{
+		FactoryID: fac.ID, Source: store.SourceManual, Title: key, Stage: store.StagePlanning,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := env.srv.store.InsertInvocation(ctx, store.InsertInvocationParams{
+		FactoryID: fac.ID, ProfileName: "scan", SourceOccurrenceKey: key,
+		CanonicalDigest: "digest-" + key, DefinitionDigest: "def", State: invocation.StateAccepted,
+		Intent: "new", Priority: "interactive", WorkItemID: item.ID,
+		PrincipalJSON: json.RawMessage(`{"kind":"api-key","actor":"api-key"}`),
+	})
+	if err != nil || !row.Created {
+		t.Fatal(err)
+	}
+	agents, err := env.srv.store.ListAgents(ctx, fac.ID)
+	if err != nil || len(agents) == 0 {
+		t.Fatal(err)
+	}
+	_, task, err := env.srv.store.OpenNativeTree(ctx, store.OpenTreeInput{
+		FactoryID: fac.ID, InvocationID: row.Row.ID, AgentID: agents[0].ID,
+		WorkItemID: item.ID, Stage: store.StagePlanning, Tree: bundledProof(),
+		CeilingCents: 2500, Slots: 2, MaxLive: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task.ID
+}
+
 func bootPublication(t *testing.T) (*env, definition.NativeTree, string) {
 	t.Helper()
 	env := boot(t, bootOpts{definition: func(t *testing.T) string {
-		return writeBundleDefinition(t, "")
+		return writePublicationDefinition(t)
 	}})
 	rootDir, _, pins := loadBundle(t)
 	commitRoleSource(t, rootDir)
@@ -453,7 +601,7 @@ func stopDuringPrePostList(t *testing.T, env *env, tree definition.NativeTree, r
 	fix := preparePublication(t, env, tree, roleDir, name, true, "open")
 	fake := newPublishGitHub(t, fix.sha, "")
 	if adopt {
-		ref, err := publicationRef(fix.invocationID)
+		ref, err := publicationRef(publishRefPrefix, fix.invocationID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -546,7 +694,9 @@ func publishAppKey(t *testing.T) *rsa.PrivateKey {
 
 func armPublisher(t *testing.T, env *env, key *rsa.PrivateKey, fake *publishGitHub) {
 	t.Helper()
-	t.Setenv(publishEnvRepo, publishRepo)
+	if env.srv.snapshot().tree != nil && env.srv.snapshot().tree.Factory.Publish != nil {
+		env.srv.snapshot().tree.Factory.Publish.Repo = &definition.Repository{Owner: "northstar-ai-labs", Name: "dreaming"}
+	}
 	t.Setenv(harness.EnvEvidenceMutation, "oracle/tenant_test.go")
 	env.srv.cfg.GitHubAppID = 4242
 	env.srv.cfg.GitHubAppKey = key
@@ -597,7 +747,7 @@ func assertOpened(t *testing.T, env *env, fix pubFix, fake *publishGitHub) {
 		t.Fatal("row contains the token")
 	}
 	body := fake.createBody()
-	for _, needle := range []string{fix.sha, "factoryEvidencePass", "Refs #454", "Draft by Factory; human review required; Factory will not merge.", "Spend counted cents:"} {
+	for _, needle := range []string{fix.sha, "factoryEvidencePass", "Issue: dreaming#454", "Draft by Factory; human review required; Factory will not merge.", "Spend counted cents:"} {
 		if !strings.Contains(body, needle) {
 			t.Fatalf("body missing %s", needle)
 		}
