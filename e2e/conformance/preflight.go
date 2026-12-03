@@ -133,6 +133,7 @@ type World struct {
 	PublishRepo     string
 	WantPublishRepo string
 	RefPrefix       string
+	IssueNumber     string
 	SecretNames     []string
 	Purposes        []string
 
@@ -242,11 +243,10 @@ func checkP4(w World) Row {
 			return Row{Check: checkRead, Detail: "read token permissions"}
 		}
 	}
-	wantRepo := w.ReadRepoName
-	if wantRepo == "" {
-		wantRepo = "dreaming"
+	if w.ReadRepoName == "" {
+		return Row{Check: checkRead, Detail: "read token repo is unset"}
 	}
-	if len(w.ReadRepos) != 1 || w.ReadRepos[0] != wantRepo {
+	if len(w.ReadRepos) != 1 || w.ReadRepos[0] != w.ReadRepoName {
 		return Row{Check: checkRead, Detail: "read token repos"}
 	}
 	if w.ReadTTL <= 0 || w.ReadTTL > time.Hour {
@@ -271,7 +271,7 @@ func checkP5(w World) Row {
 	if w.CheckoutHead == "" || w.CheckoutHead != w.Pin {
 		return Row{Check: checkRoles, Detail: "checkout HEAD is not the pin"}
 	}
-	if len(w.BlobWant) != 17 {
+	if len(w.BlobWant) == 0 {
 		return Row{Check: checkRoles, Detail: "role_blobs count"}
 	}
 	for path, want := range w.BlobWant {
@@ -354,11 +354,7 @@ func checkP9(w World) Row {
 }
 
 func checkP10(w World) Row {
-	wantRepo := w.WantPublishRepo
-	if wantRepo == "" {
-		wantRepo = DreamingRepo
-	}
-	if w.PublishRepo != wantRepo {
+	if w.WantPublishRepo == "" || w.PublishRepo != w.WantPublishRepo {
 		return Row{Check: checkPublish, Detail: "FACTORY_PUBLISH_DRAFT_REPO"}
 	}
 	for _, name := range w.SecretNames {

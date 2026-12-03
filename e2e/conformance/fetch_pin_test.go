@@ -88,6 +88,9 @@ func usePinServer(t *testing.T, srv *pinServer) {
 	t.Setenv("M6_GITHUB_APP_PRIVATE_KEY", pemText)
 	t.Setenv("FACTORY_GITHUB_API_BASE", srv.url)
 	t.Setenv("DREAMING_PIN", srv.pin)
+	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo)
+	t.Setenv("FACTORY_REF_PREFIX", RefPrefix)
+	t.Setenv("FACTORY_ISSUE_KEY", "dreaming#454")
 }
 
 func newPinServer(t *testing.T, failRevoke bool) *pinServer {

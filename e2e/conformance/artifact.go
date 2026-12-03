@@ -106,7 +106,10 @@ func ValidateChainArtifact(dir string) (ChainManifest, error) {
 	if head != manifest.Head || manifest.Head == "" {
 		return ChainManifest{}, errors.New("derived head is not the reviewed commit")
 	}
-	pin := dreamingPin()
+	pin, err := readPin()
+	if err != nil {
+		return ChainManifest{}, err
+	}
 	if parent != pin || pin == "" {
 		return ChainManifest{}, errors.New("bundle parent is not the pin")
 	}
@@ -206,7 +209,11 @@ func PublishFromDir(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	inst, status, _, _, _, instErr := installationDoc(ctx, appID, key, activeRepo())
+	repo, err := activeRepo()
+	if err != nil {
+		return err
+	}
+	inst, status, _, _, _, instErr := installationDoc(ctx, appID, key, repo)
 	if instErr != nil || status != http.StatusOK {
 		return fmt.Errorf("installation HTTP %d", status)
 	}
@@ -225,19 +232,31 @@ func PublishFromDir(ctx context.Context, dir string) error {
 	}
 	defer func() { _ = os.RemoveAll(pinDir) }()
 	// The publish token can read. The pin fetch uses the same helper as the push.
-	if err := fetchPinWithHelper(ctx, pinDir, dreamingPin(), helper); err != nil {
+	pin, err := readPin()
+	if err != nil {
+		return err
+	}
+	if err := fetchPinWithHelper(ctx, pinDir, pin, helper); err != nil {
 		return err
 	}
 	return pushDraft(ctx, dir, manifest, tok.Value, helper)
 }
 
 func mintWriteToken(ctx context.Context, key *rsa.PrivateKey, appID, inst int64) (mintedToken, error) {
-	body := []byte(fmt.Sprintf(`{"repositories":[%q],"permissions":{"contents":"write","metadata":"read","pull_requests":"write"}}`, repoName(activeRepo())))
+	repo, err := activeRepo()
+	if err != nil {
+		return mintedToken{}, err
+	}
+	body := []byte(fmt.Sprintf(`{"repositories":[%q],"permissions":{"contents":"write","metadata":"read","pull_requests":"write"}}`, repoName(repo)))
 	return mintInstallationToken(ctx, key, appID, inst, body)
 }
 
 func mintPinReadToken(ctx context.Context, key *rsa.PrivateKey, appID, inst int64) (mintedToken, error) {
-	body := []byte(fmt.Sprintf(`{"repositories":[%q],"permissions":{"contents":"read"}}`, repoName(roleRepo())))
+	repo, err := roleRepo()
+	if err != nil {
+		return mintedToken{}, err
+	}
+	body := []byte(fmt.Sprintf(`{"repositories":[%q],"permissions":{"contents":"read"}}`, repoName(repo)))
 	return mintInstallationToken(ctx, key, appID, inst, body)
 }
 
@@ -320,22 +339,30 @@ func pushDraft(ctx context.Context, dir string, manifest ChainManifest, token, h
 	if err := git("-c", "credential.helper=", "bundle", "unbundle", filepath.Join(dir, "head.bundle")); err != nil {
 		return err
 	}
-	remote := "https://github.com/" + activeRepo() + ".git"
-	if githubBase() != "https://api.github.com" {
-		remote = strings.TrimRight(githubBase(), "/") + "/" + activeRepo() + ".git"
+	repo, err := activeRepo()
+	if err != nil {
+		return err
 	}
-	ref := "refs/heads/" + activeRefPrefix() + "artifact"
+	prefix, err := activeRefPrefix()
+	if err != nil {
+		return err
+	}
+	remote := "https://github.com/" + repo + ".git"
+	if githubBase() != "https://api.github.com" {
+		remote = strings.TrimRight(githubBase(), "/") + "/" + repo + ".git"
+	}
+	ref := "refs/heads/" + prefix + "artifact"
 	if err := git(credentialGitArgs(helperPath, "push", remote, manifest.Head+":"+ref)...); err != nil {
 		return err
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"title": "Factory: DB-backed tenant-isolation tests (#454)",
-		"head":  activeRefPrefix() + "artifact",
+		"head":  prefix + "artifact",
 		"base":  "main",
 		"draft": true,
 		"body":  "Head " + manifest.Head + "\nPin " + manifest.Pin + "\nRefs #454\nDraft by Factory; human review required; Factory will not merge.\n",
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, githubBase()+"/repos/"+activeRepo()+"/pulls", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, githubBase()+"/repos/"+repo+"/pulls", bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}

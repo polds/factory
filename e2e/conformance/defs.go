@@ -113,20 +113,32 @@ func matchRoleBlobs(raw string, primary, second rolePins) error {
 	if err := json.Unmarshal([]byte(raw), &wrapped); err != nil {
 		return fmt.Errorf("role_blobs is not JSON")
 	}
-	if wrapped.Primary == nil && wrapped.Second == nil {
-		var flat map[string]string
-		if err := json.Unmarshal([]byte(raw), &flat); err != nil {
-			return fmt.Errorf("role_blobs is not JSON")
-		}
-		if !sameBlobs(flat, primary.Blobs) {
-			return fmt.Errorf("role_blobs does not match the primary pin file")
-		}
-		return nil
+	if wrapped.Primary == nil || wrapped.Second == nil {
+		return fmt.Errorf("role_blobs must be {\"primary\":{...},\"second\":{...}}")
 	}
 	if !sameBlobs(wrapped.Primary, primary.Blobs) || !sameBlobs(wrapped.Second, second.Blobs) {
 		return fmt.Errorf("role_blobs does not match the pin files")
 	}
 	return nil
+}
+
+// primaryBlobs accepts only the documented role_blobs object.
+func primaryBlobs(raw string) (map[string]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, fmt.Errorf("role_blobs is required")
+	}
+	var wrapped struct {
+		Primary map[string]string `json:"primary"`
+		Second  map[string]string `json:"second"`
+	}
+	if err := json.Unmarshal([]byte(raw), &wrapped); err != nil {
+		return nil, fmt.Errorf("role_blobs is not JSON")
+	}
+	if wrapped.Primary == nil || wrapped.Second == nil || len(wrapped.Primary) == 0 || len(wrapped.Second) == 0 {
+		return nil, fmt.Errorf("role_blobs must be {\"primary\":{...},\"second\":{...}}")
+	}
+	return wrapped.Primary, nil
 }
 
 func sameBlobs(got, want map[string]string) bool {

@@ -4,7 +4,7 @@
 # environ. Writes {"reexec":true,"hits":N} for the preflight job file.
 set -euo pipefail
 
-out="${1:?usage: spike/dreaming/p13.sh <probe.json>}"
+out="${1:?usage: e2e/conformance/p13.sh <probe.json>}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${root}"
 

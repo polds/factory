@@ -62,6 +62,7 @@ func driverAllowEnv(src []string) []string {
 		"ROLE_BLOBS": true, "DREAMING_PIN": true, "ROLE_PIN": true, "ROLE_REPO": true,
 		"FACTORY_REF_PREFIX": true, "FACTORY_ISSUE_KEY": true,
 		"FACTORY_DEFINITION": true, "FACTORY_SECOND_DEFINITION": true,
+		"FACTORY_PRIMARY_NAME": true, "FACTORY_SECOND_ROLE_SOURCE": true,
 		"PREFLIGHT_JOB_FILE": true,
 		"CONFIRM":            true, "MODE": true,
 		"M1_OPENAI_BASE_URL": true, "M6_GITHUB_APP_ID": true,

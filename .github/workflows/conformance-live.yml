@@ -42,7 +42,7 @@ on:
         required: true
         type: string
       role_blobs:
-        description: JSON blob ids for both definition pin files
+        description: '{"primary":{path:blob},"second":{path:blob}} for the two pin files'
         required: true
         type: string
 
@@ -302,6 +302,9 @@ jobs:
           FACTORY_MODEL_KEY_FILE: ${{ runner.temp }}/model-key
           FACTORY_DATABASE_URL: postgres://postgres:t@127.0.0.1:5432/factory?sslmode=disable
           FACTORY_ROLE_SOURCE: ${{ runner.temp }}/role-src
+          FACTORY_SECOND_ROLE_SOURCE: ${{ runner.temp }}/role-src-2
+          FACTORY_DEFINITION: ${{ inputs.definition }}
+          FACTORY_SECOND_DEFINITION: ${{ inputs.second_definition }}
           FACTORY_CHAIN_OUT: ${{ runner.temp }}/chain-out
           FACTORY_S3_ENDPOINT: http://127.0.0.1:9000
           FACTORY_S3_BUCKET: factory

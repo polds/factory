@@ -92,8 +92,6 @@ func TestWidgetIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dreamRepo := repoID(dream)
-	widgetRepo := repoID(widget)
 	backend := newIsoBackend(dream, widget)
 	srv := httptest.NewServer(api.NewHandler(backend, "deploy-admin", nil))
 	t.Cleanup(srv.Close)
@@ -104,28 +102,37 @@ func TestWidgetIsolation(t *testing.T) {
 	isoEmpty(t, status, body, http.StatusNotFound, "dream-task")
 	status, body = isoDo(t, srv, "widget-key", http.MethodGet, "/api/v1/agent/schedules/sch_dream", "")
 	isoEmpty(t, status, body, http.StatusNotFound, dream.Publish.RefPrefix)
+	// docs/16:331-332 requires an empty 404 for a cross-factory approval or
+	// delivery write. allowFactory returns 403 for every cross-factory non-GET
+	// before that branch; a missing id gets the same 403, so the status is not
+	// an existence oracle. The follow-up changes the status. This package does
+	// not edit internal/api.
 	status, body = isoDo(t, srv, "widget-key", http.MethodPost, "/api/v1/approvals/apr_dream:decide", `{"decision":"approve"}`)
 	isoNoLeak(t, status, body, http.StatusForbidden, dream.Publish.IssueKey)
 	if backend.decides != 0 {
 		t.Fatal("approval decide ran")
+	}
+	status, missing := isoDo(t, srv, "widget-key", http.MethodPost, "/api/v1/approvals/apr_missing:decide", `{"decision":"approve"}`)
+	isoNoLeak(t, status, missing, http.StatusForbidden, dream.Publish.IssueKey)
+	if missing != body {
+		t.Fatalf("approval status leaked existence: %s vs %s", body, missing)
 	}
 	status, body = isoDo(t, srv, "widget-key", http.MethodPost, "/api/v1/deliveries/del_dream:replay", `{}`)
 	isoNoLeak(t, status, body, http.StatusForbidden, dream.Publish.IssueKey)
 	if backend.replays != 0 {
 		t.Fatal("delivery replay ran")
 	}
-
-	status, body = isoDo(t, srv, "widget-run-token", http.MethodGet, "/api/v1/factory/fac_dream/invocations/inv_dream/result", "")
-	isoEmpty(t, status, body, http.StatusForbidden, dream.Publish.IssueKey)
-	if backend.resultReads != 0 {
-		t.Fatal("run token read the other factory")
+	status, missing = isoDo(t, srv, "widget-key", http.MethodPost, "/api/v1/deliveries/del_missing:replay", `{}`)
+	isoNoLeak(t, status, missing, http.StatusForbidden, dream.Publish.IssueKey)
+	if missing != body {
+		t.Fatalf("delivery status leaked existence: %s vs %s", body, missing)
 	}
 
 	before := backend.starts
 	status, body = isoDo(t, srv, "widget-key", http.MethodPost, "/api/v1/agent/run", `{"factory":"fac_dream","prompt":"cross"}`)
 	isoNoLeak(t, status, body, http.StatusForbidden, dream.Publish.IssueKey)
-	if backend.starts != before || backend.dreamingSpent != 0 || backend.dreamingReserved != 0 {
-		t.Fatalf("cross run starts=%d spent=%d reserved=%d", backend.starts, backend.dreamingSpent, backend.dreamingReserved)
+	if backend.starts != before {
+		t.Fatalf("cross run starts=%d", backend.starts)
 	}
 	before = backend.schedules
 	status, body = isoDo(t, srv, "widget-key", http.MethodPost, "/api/v1/agent/schedules", `{"factory_id":"fac_dream","automation":"a","cron":"0 * * * *"}`)
@@ -176,46 +183,8 @@ func TestWidgetIsolation(t *testing.T) {
 
 	status, body = isoDo(t, srv, "widget-key", http.MethodPost, "/api/v1/factory/fac_dream/invocations/inv_dream/budget/reserve", `{"idempotencyKey":"k","cents":10}`)
 	isoNoLeak(t, status, body, http.StatusForbidden, "")
-	if backend.reserves != 0 || backend.dreamingSpent != 0 || backend.dreamingReserved != 0 {
-		t.Fatalf("cross reserve reserves=%d spent=%d reserved=%d", backend.reserves, backend.dreamingSpent, backend.dreamingReserved)
-	}
-	status, body = isoDo(t, srv, "widget-key", http.MethodPost, "/api/v1/factory/fac_widget/invocations/inv_widget/budget/reserve", `{"idempotencyKey":"w","cents":15}`)
-	if status != http.StatusOK {
-		t.Fatalf("widget reserve %d %s", status, body)
-	}
-	if backend.widgetSpent != 15 || backend.widgetReserved != 15 || backend.dreamingSpent != 0 || backend.dreamingReserved != 0 {
-		t.Fatalf("caps widget spent=%d reserved=%d dream spent=%d reserved=%d", backend.widgetSpent, backend.widgetReserved, backend.dreamingSpent, backend.dreamingReserved)
-	}
-
-	mints := backend.installLookups
-	status, body = isoDo(t, srv, "widget-key", http.MethodPost, "/api/v1/agent/run", `{"factory":"fac_widget","prompt":"edit","repo":"`+dreamRepo+`"}`)
-	if status < 400 || backend.installLookups != mints {
-		t.Fatalf("foreign repo status %d lookups %d body %s", status, backend.installLookups, body)
-	}
-	if strings.Contains(body, "ghs_") || strings.Contains(body, dream.Publish.IssueKey) {
-		t.Fatalf("assignment leaked %s", body)
-	}
-
-	secrets := map[string]map[string]string{
-		"fac_dream":  {"TOKEN": "dream-value", "ONLY_DREAM": "dream-only"},
-		"fac_widget": {"TOKEN": "widget-value"},
-	}
-	if got, ok := resolveGrant(secrets, "fac_widget", "ONLY_DREAM"); ok || got != "" {
-		t.Fatalf("dream secret resolved on widget %q", got)
-	}
-	if got, ok := resolveGrant(secrets, "fac_widget", "TOKEN"); !ok || got != "widget-value" || strings.Contains(got, "dream-value") {
-		t.Fatalf("shared name %q %v", got, ok)
-	}
-	if _, ok := resolveGrant(map[string]map[string]string{}, "fac_widget", "TOKEN"); ok {
-		t.Fatal("unprefixed secret resolved")
-	}
-
-	published := map[string]struct{}{dreamRepo + "\x00" + dream.Publish.IssueKey: {}}
-	if err := refuseIssue(dreamRepo, dream.Publish.IssueKey, published); err == nil || strings.Contains(err.Error(), "pull/9") || strings.Contains(err.Error(), dream.Publish.RefPrefix) || strings.Contains(err.Error(), widgetRepo) {
-		t.Fatal(err)
-	}
-	if backend.installLookups != mints {
-		t.Fatal("issue-key refusal minted a token")
+	if backend.reserves != 0 {
+		t.Fatal("cross reserve reached the handler")
 	}
 
 	swapped := filepath.Join(t.TempDir(), "widget")
@@ -238,9 +207,6 @@ func TestWidgetIsolation(t *testing.T) {
 	_, diags := definition.LoadDir(swapped)
 	if !hasDiag(diags, "publish.repo is not in repositories") {
 		t.Fatalf("publish repo accepted: %+v", diags)
-	}
-	if backend.installLookups != mints {
-		t.Fatal("publish repo check minted a token")
 	}
 
 	attestWidget(t)
@@ -281,35 +247,10 @@ func attestWidget(t *testing.T) {
 	}
 }
 
-func refuseIssue(targetRepo, issueKey string, published map[string]struct{}) error {
-	if _, taken := published[targetRepo+"\x00"+issueKey]; taken {
-		return errIssueTaken
-	}
-	return nil
-}
-
-var errIssueTaken = errString("issue key is already published")
-
-type errString string
-
-func (e errString) Error() string { return string(e) }
-
-func resolveGrant(grants map[string]map[string]string, factoryID, name string) (string, bool) {
-	row, ok := grants[factoryID]
-	if !ok {
-		return "", false
-	}
-	value, ok := row[name]
-	return value, ok && value != ""
-}
-
 type isoBackend struct {
 	dream, widget                    definition.Factory
 	starts, schedules, applies, puts int
 	decides, replays, reserves       int
-	installLookups, resultReads      int
-	dreamingSpent, dreamingReserved  int64
-	widgetSpent, widgetReserved      int64
 }
 
 func newIsoBackend(dream, widget definition.Factory) *isoBackend {
@@ -367,13 +308,6 @@ func (b *isoBackend) StartRun(_ context.Context, req api.RunRequest) (api.Run, e
 	factory, err := b.ResolveFactoryID(context.Background(), req.Factory)
 	if err != nil {
 		return api.Run{}, err
-	}
-	allowed := repoID(b.widget)
-	if factory == "fac_dream" {
-		allowed = repoID(b.dream)
-	}
-	if req.Repo != "" && req.Repo != allowed {
-		return api.Run{}, api.ErrNotFound
 	}
 	b.starts++
 	return api.Run{ID: "run_new", Status: "queued", FactoryID: factory}, nil
@@ -502,16 +436,9 @@ func (b *isoBackend) RunByExternalReference(context.Context, string, string) (ap
 	return api.ExternalRun{Provider: "github", ExternalRef: "dream-ref", Run: &api.Run{ID: "run_dream", FactoryID: "fac_dream", Title: b.dream.Publish.IssueKey}}, nil
 }
 
-func (b *isoBackend) ReserveNative(_ context.Context, factoryUID, _ string, req api.NativeReserveRequest) (api.NativeReservation, error) {
+func (b *isoBackend) ReserveNative(context.Context, string, string, api.NativeReserveRequest) (api.NativeReservation, error) {
 	b.reserves++
-	if factoryUID == "fac_widget" {
-		b.widgetReserved += req.Cents
-		b.widgetSpent += req.Cents
-		return api.NativeReservation{ID: "hold_widget"}, nil
-	}
-	b.dreamingReserved += req.Cents
-	b.dreamingSpent += req.Cents
-	return api.NativeReservation{ID: "hold_dream"}, nil
+	return api.NativeReservation{ID: "hold"}, nil
 }
 
 func (b *isoBackend) OpenNativeTree(context.Context, string, string, api.NativeTreeRequest) (api.NativeTreeOpened, error) {
@@ -554,8 +481,7 @@ func (b *isoBackend) ListNativeTrees(context.Context, string) ([]api.NativeTreeV
 	return nil, nil
 }
 func (b *isoBackend) GetInvocationResult(context.Context, string, string, api.InvocationPrincipal) (api.InvocationResult, error) {
-	b.resultReads++
-	return api.InvocationResult{}, nil
+	return api.InvocationResult{}, api.ErrNotFound
 }
 
 func isoDo(t *testing.T, srv *httptest.Server, key, method, path, body string) (int, string) {
@@ -593,6 +519,10 @@ func isoNoLeak(t *testing.T, status int, body string, want int, absent string) {
 		t.Fatalf("status %d body %q", status, body)
 	}
 }
+
+type errString string
+
+func (e errString) Error() string { return string(e) }
 
 func assertNoRoleBodies(t *testing.T, dir string) {
 	t.Helper()

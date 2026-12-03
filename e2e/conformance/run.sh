@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Driver for the Dreaming #454 run.
-#   ./spike/dreaming/run.sh preflight|live
-#   ./spike/dreaming/run.sh scan <evidence-dir>
+# Driver for the conformance live run.
+#   ./e2e/conformance/run.sh preflight|live
+#   ./e2e/conformance/run.sh scan <evidence-dir>
 # MODE selects preflight or live when no argument is given.
 # Live and preflight are for the orchestrator. This script does not
 # dispatch the workflow.
@@ -36,7 +36,7 @@ scan() {
 
 if [[ "${1:-}" == "scan" ]]; then
   if [[ $# -ne 2 ]]; then
-    echo "usage: spike/dreaming/run.sh scan <evidence-dir>" >&2
+    echo "usage: e2e/conformance/run.sh scan <evidence-dir>" >&2
     exit 2
   fi
   scan "$2"
@@ -47,7 +47,7 @@ mode="${1:-${MODE:-}}"
 case "${mode}" in
   preflight | live) ;;
   *)
-    echo "usage: spike/dreaming/run.sh preflight|live" >&2
+    echo "usage: e2e/conformance/run.sh preflight|live" >&2
     exit 2
     ;;
 esac

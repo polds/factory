@@ -39,7 +39,7 @@ func TestValidateRefusesTamperedBundle(t *testing.T) {
 
 func TestValidateRefusesWrongParent(t *testing.T) {
 	dir, head, _ := makeBundle(t, map[string]string{"oracle/tenant_test.go": "package oracle\n"})
-	t.Setenv("DREAMING_PIN", "")
+	t.Setenv("DREAMING_PIN", DreamingPin)
 	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "oracle")
 	t.Setenv("FACTORY_PIN_DIR", "")
 	// The manifest claims the hard-coded pin. The commit's parent is not that pin.

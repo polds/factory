@@ -2,7 +2,7 @@
 # Turn go test -json output and the P13 probe into the preflight job file.
 set -euo pipefail
 
-jsonl="${1:?usage: spike/dreaming/jobfile.sh <tests.jsonl> <probe.json> <out.json>}"
+jsonl="${1:?usage: e2e/conformance/jobfile.sh <tests.jsonl> <probe.json> <out.json>}"
 probe="${2:?}"
 out="${3:?}"
 

@@ -25,7 +25,10 @@ func credentialGitArgs(helper string, args ...string) []string {
 // the environment or to git config.
 func FetchPin(ctx context.Context) error {
 	dest := strings.TrimSpace(os.Getenv("FACTORY_ROLE_SOURCE"))
-	pin := dreamingPin()
+	pin, err := readPin()
+	if err != nil {
+		return err
+	}
 	if dest == "" || len(pin) != 40 {
 		return errors.New("pin fetch requires FACTORY_ROLE_SOURCE and the pin")
 	}
@@ -37,7 +40,11 @@ func FetchPin(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	inst, status, _, _, _, instErr := installationDoc(ctx, appID, key, roleRepo())
+	repo, err := roleRepo()
+	if err != nil {
+		return err
+	}
+	inst, status, _, _, _, instErr := installationDoc(ctx, appID, key, repo)
 	if instErr != nil || status != http.StatusOK {
 		return fmt.Errorf("installation HTTP %d", status)
 	}
@@ -89,7 +96,11 @@ func fetchPinWithHelper(ctx context.Context, dest, pin, helper string) error {
 	if out, err := init.CombinedOutput(); err != nil {
 		return fmt.Errorf("git init: %s", strings.TrimSpace(string(out)))
 	}
-	if err := gitPlain(ctx, dest, "remote", "add", "origin", dreamingGitRemote()); err != nil {
+	remote, err := dreamingGitRemote()
+	if err != nil {
+		return err
+	}
+	if err := gitPlain(ctx, dest, "remote", "add", "origin", remote); err != nil {
 		return err
 	}
 	if err := gitPlain(ctx, dest, credentialGitArgs(helper, "fetch", "--depth", "1", "origin", pin)...); err != nil {

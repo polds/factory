@@ -69,6 +69,26 @@ func gather(ctx context.Context, mode string) (World, []string, error) {
 			needles = append(needles, v)
 		}
 	}
+	repo, err := activeRepo()
+	if err != nil {
+		return World{}, nil, err
+	}
+	prefix, err := activeRefPrefix()
+	if err != nil {
+		return World{}, nil, err
+	}
+	issue, err := activeIssueNumber()
+	if err != nil {
+		return World{}, nil, err
+	}
+	pin, err := readPin()
+	if err != nil {
+		return World{}, nil, err
+	}
+	role, err := roleRepo()
+	if err != nil {
+		return World{}, nil, err
+	}
 	world := World{
 		Workflow: string(workflow),
 		Secrets: map[string]bool{
@@ -79,10 +99,12 @@ func gather(ctx context.Context, mode string) (World, []string, error) {
 		},
 		Confirm:         strings.TrimSpace(os.Getenv("CONFIRM")),
 		Mode:            mode,
-		PublishRepo:     activeRepo(),
-		WantPublishRepo: activeRepo(),
-		RefPrefix:       activeRefPrefix(),
-		ReadRepoName:    repoName(roleRepo()),
+		PublishRepo:     repo,
+		WantPublishRepo: repo,
+		RefPrefix:       prefix,
+		IssueNumber:     issue,
+		Pin:             pin,
+		ReadRepoName:    repoName(role),
 		Purposes:        purposesFromConfig(),
 		SecretNames:     jobSecretNames(),
 		Tests:           map[string]string{},
@@ -90,6 +112,9 @@ func gather(ctx context.Context, mode string) (World, []string, error) {
 		Price:           harness.SpendPrice{},
 		FallbackOK:      false,
 		Now:             time.Now(),
+	}
+	if _, err := primaryBlobs(os.Getenv("ROLE_BLOBS")); err != nil {
+		return World{}, nil, err
 	}
 	applyJobFile(&world)
 	if err := fillGit(&world); err != nil {
@@ -165,7 +190,7 @@ func fillGitHub(ctx context.Context, world *World, needles *[]string) error {
 	if world.AppStatus == http.StatusUnauthorized {
 		return nil
 	}
-	inst, status, slug, perms, covers, installErr := installationDoc(ctx, appID, key, activeRepo())
+	inst, status, slug, perms, covers, installErr := installationDoc(ctx, appID, key, world.PublishRepo)
 	world.AppStatus = status
 	if installErr == nil {
 		world.InstallationID = inst
@@ -174,7 +199,9 @@ func fillGitHub(ctx context.Context, world *World, needles *[]string) error {
 		world.SelectionCovers = covers
 		token, mintErr := mintReadToken(ctx, key, appID, inst)
 		if mintErr == nil {
-			recordRead(ctx, world, needles, token)
+			if err := recordRead(ctx, world, needles, token); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -192,7 +219,11 @@ func mintReadToken(ctx context.Context, key *rsa.PrivateKey, appID, inst int64) 
 	if err != nil {
 		return mintedToken{}, err
 	}
-	body := []byte(fmt.Sprintf(`{"repositories":[%q],"permissions":{"contents":"read","metadata":"read","issues":"read","pull_requests":"read"}}`, repoName(roleRepo())))
+	repo, err := roleRepo()
+	if err != nil {
+		return mintedToken{}, err
+	}
+	body := []byte(fmt.Sprintf(`{"repositories":[%q],"permissions":{"contents":"read","metadata":"read","issues":"read","pull_requests":"read"}}`, repoName(repo)))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, githubBase()+"/app/installations/"+strconv.FormatInt(inst, 10)+"/access_tokens", bytes.NewReader(body))
 	if err != nil {
 		return mintedToken{}, err
@@ -230,7 +261,7 @@ func mintReadToken(ctx context.Context, key *rsa.PrivateKey, appID, inst int64) 
 	return mintedToken{Value: doc.Token, Perms: doc.Permissions, Repos: repos, Expiry: when}, nil
 }
 
-func recordRead(ctx context.Context, world *World, needles *[]string, tok mintedToken) {
+func recordRead(ctx context.Context, world *World, needles *[]string, tok mintedToken) error {
 	if len(tok.Value) >= 8 {
 		*needles = append(*needles, tok.Value)
 	}
@@ -244,29 +275,37 @@ func recordRead(ctx context.Context, world *World, needles *[]string, tok minted
 	fillReadFacts(ctx, world, tok.Value)
 	header, headerErr := AuthHeader(tok.Value)
 	world.AuthFormOK = headerErr == nil && strings.HasPrefix(header, "Authorization: Basic ")
-	if headerErr != nil {
-		return
+	if !world.AuthFormOK {
+		return nil
 	}
-	remote := dreamingGitRemote()
+	return recordRemote(ctx, world, header, tok.Value)
+}
+
+func recordRemote(ctx context.Context, world *World, header string, token string) error {
+	remote, remoteErr := dreamingGitRemote()
+	if remoteErr != nil {
+		return remoteErr
+	}
 	// A directory already at the pin is left alone. Otherwise this is the
 	// workflow checkout into FACTORY_ROLE_SOURCE (RUNNER_TEMP/dreaming-src).
 	// The token stays in http.extraheader. The directory is not uploaded.
 	// A failed checkout leaves the directory off the pin. P5 then fails closed.
-	_ = checkoutDreaming(ctx, header, remote, strings.TrimSpace(os.Getenv("FACTORY_ROLE_SOURCE")), dreamingPin())
-	refs, remoteErr := LsRemote(ctx, remote, header, activeRefPrefix())
+	_ = checkoutDreaming(ctx, header, remote, strings.TrimSpace(os.Getenv("FACTORY_ROLE_SOURCE")), world.Pin)
+	refs, remoteErr := LsRemote(ctx, remote, header, world.RefPrefix)
 	world.LsRemoteOK = remoteErr == nil
 	if remoteErr == nil {
 		world.RemoteRefs = refs
 	}
-	status, heads := listPullHeads(ctx, tok.Value)
+	status, heads := listPullHeads(ctx, world, token)
 	world.PullsStatus = status
 	world.PullHeads = heads
+	return nil
 }
 
-func listPullHeads(ctx context.Context, token string) (int, []string) {
+func listPullHeads(ctx context.Context, world *World, token string) (int, []string) {
 	var heads []string
 	for page := 1; page <= 50; page++ {
-		path := fmt.Sprintf("/repos/%s/pulls?state=all&per_page=100&page=%d", activeRepo(), page)
+		path := fmt.Sprintf("/repos/%s/pulls?state=all&per_page=100&page=%d", world.PublishRepo, page)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, githubBase()+path, nil)
 		if err != nil {
 			return http.StatusBadRequest, nil
@@ -291,7 +330,7 @@ func listPullHeads(ctx context.Context, token string) (int, []string) {
 			return res.StatusCode, nil
 		}
 		for _, item := range batch {
-			if strings.HasPrefix(item.Head.Ref, activeRefPrefix()) {
+			if strings.HasPrefix(item.Head.Ref, world.RefPrefix) {
 				heads = append(heads, item.Head.Ref)
 			}
 		}
@@ -303,18 +342,18 @@ func listPullHeads(ctx context.Context, token string) (int, []string) {
 }
 
 func fillReadFacts(ctx context.Context, world *World, token string) {
-	issue, status := getJSON(ctx, "/repos/"+activeRepo()+"/issues/"+activeIssueNumber(), token)
+	issue, status := getJSON(ctx, "/repos/"+world.PublishRepo+"/issues/"+world.IssueNumber, token)
 	world.IssueOpen = status == http.StatusOK && stringField(issue, "state") == "open"
 	world.IssueTitle = stringField(issue, "title")
-	repo, repoStatus := getJSON(ctx, "/repos/"+activeRepo(), token)
+	repo, repoStatus := getJSON(ctx, "/repos/"+world.PublishRepo, token)
 	if repoStatus == http.StatusOK {
 		world.DefaultBranch = stringField(repo, "default_branch")
 	}
-	pin := dreamingPin()
-	commitStatus := httpStatus(ctx, "/repos/"+activeRepo()+"/commits/"+pin, token)
+	pin := world.Pin
+	commitStatus := httpStatus(ctx, "/repos/"+world.PublishRepo+"/commits/"+pin, token)
 	world.PinExists = commitStatus == http.StatusOK
 	if world.DefaultBranch != "" {
-		cmp, cmpStatus := getJSON(ctx, "/repos/"+activeRepo()+"/compare/"+pin+"..."+world.DefaultBranch, token)
+		cmp, cmpStatus := getJSON(ctx, "/repos/"+world.PublishRepo+"/compare/"+pin+"..."+world.DefaultBranch, token)
 		state := stringField(cmp, "status")
 		world.PinIsAncestor = cmpStatus == http.StatusOK && (state == "ahead" || state == "identical")
 	}
@@ -442,37 +481,41 @@ func b64(v any) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
-func dreamingGitRemote() string {
-	repo := roleRepo()
+func dreamingGitRemote() (string, error) {
+	repo, err := roleRepo()
+	if err != nil {
+		return "", err
+	}
 	if githubBase() == "https://api.github.com" {
-		return "https://github.com/" + repo + ".git"
+		return "https://github.com/" + repo + ".git", nil
 	}
-	return strings.TrimRight(githubBase(), "/") + "/" + repo + ".git"
+	return strings.TrimRight(githubBase(), "/") + "/" + repo + ".git", nil
 }
 
-func activeRepo() string {
-	if repo := oneRepo(os.Getenv("FACTORY_PUBLISH_DRAFT_REPO")); repo != "" {
-		return repo
+func activeRepo() (string, error) {
+	if raw := strings.TrimSpace(os.Getenv("FACTORY_PUBLISH_DRAFT_REPO")); raw != "" {
+		return oneRepo(raw, "FACTORY_PUBLISH_DRAFT_REPO")
 	}
-	if repo := oneRepo(os.Getenv("ROLE_REPO")); repo != "" {
-		return repo
+	if raw := strings.TrimSpace(os.Getenv("ROLE_REPO")); raw != "" {
+		return oneRepo(raw, "ROLE_REPO")
 	}
-	return DreamingRepo
+	return "", errors.New("missing FACTORY_PUBLISH_DRAFT_REPO")
 }
 
-func roleRepo() string {
-	if repo := oneRepo(os.Getenv("ROLE_REPO")); repo != "" {
-		return repo
+func roleRepo() (string, error) {
+	if raw := strings.TrimSpace(os.Getenv("ROLE_REPO")); raw != "" {
+		return oneRepo(raw, "ROLE_REPO")
 	}
 	return activeRepo()
 }
 
-func oneRepo(raw string) string {
+func oneRepo(raw, name string) (string, error) {
 	repo := strings.TrimSpace(raw)
-	if strings.Count(repo, "/") != 1 || strings.Contains(repo, " ") {
-		return ""
+	owner, leaf, ok := strings.Cut(repo, "/")
+	if !ok || owner == "" || leaf == "" || strings.Contains(repo, " ") || strings.Count(repo, "/") != 1 {
+		return "", fmt.Errorf("malformed %s", name)
 	}
-	return repo
+	return repo, nil
 }
 
 func repoName(repo string) string {
@@ -483,23 +526,27 @@ func repoName(repo string) string {
 	return name
 }
 
-func activeRefPrefix() string {
-	if prefix := strings.TrimSpace(os.Getenv("FACTORY_REF_PREFIX")); prefix != "" {
-		return prefix
+func activeRefPrefix() (string, error) {
+	prefix := strings.TrimSpace(os.Getenv("FACTORY_REF_PREFIX"))
+	if prefix == "" {
+		return "", errors.New("missing FACTORY_REF_PREFIX")
 	}
-	return RefPrefix
+	if strings.ContainsAny(prefix, " \n") || !strings.HasPrefix(prefix, "factory/") || !strings.HasSuffix(prefix, "-") {
+		return "", errors.New("malformed FACTORY_REF_PREFIX")
+	}
+	return prefix, nil
 }
 
-func activeIssueNumber() string {
+func activeIssueNumber() (string, error) {
 	key := strings.TrimSpace(os.Getenv("FACTORY_ISSUE_KEY"))
 	if key == "" {
-		key = "dreaming#454"
+		return "", errors.New("missing FACTORY_ISSUE_KEY")
 	}
 	_, num, ok := strings.Cut(key, "#")
-	if !ok || num == "" {
-		return "454"
+	if !ok || num == "" || strings.ContainsAny(num, " \n/") {
+		return "", errors.New("malformed FACTORY_ISSUE_KEY")
 	}
-	return num
+	return num, nil
 }
 
 func githubBase() string {
@@ -608,13 +655,25 @@ func p14Only(report Report) bool {
 	return saw
 }
 
-func dreamingPin() string {
+func readPin() (string, error) {
 	for _, key := range []string{"ROLE_PIN", "DREAMING_PIN"} {
-		if pin := strings.TrimSpace(os.Getenv(key)); len(pin) == 40 {
-			return pin
+		pin := strings.TrimSpace(os.Getenv(key))
+		if pin == "" {
+			continue
 		}
+		if len(pin) != 40 {
+			return "", fmt.Errorf("malformed %s", key)
+		}
+		for _, c := range pin {
+			switch {
+			case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
+			default:
+				return "", fmt.Errorf("malformed %s", key)
+			}
+		}
+		return pin, nil
 	}
-	return DreamingPin
+	return "", errors.New("missing ROLE_PIN")
 }
 
 func purposesFromConfig() []string {
@@ -679,11 +738,13 @@ func fillRole(world *World) error {
 		world.Tree = &tree
 		world.CheckoutHead = pin
 		world.BlobGot = blobs
-		var want map[string]string
 		if raw := strings.TrimSpace(os.Getenv("ROLE_BLOBS")); raw != "" {
-			_ = json.Unmarshal([]byte(raw), &want)
+			want, blobErr := primaryBlobs(raw)
+			if blobErr != nil {
+				return blobErr
+			}
+			world.BlobWant = want
 		}
-		world.BlobWant = want
 		pkg := configuredPackage()
 		info, statErr := os.Stat(filepath.Join(dir, filepath.FromSlash(pkg)))
 		world.EvidencePackage = statErr == nil && info.IsDir()

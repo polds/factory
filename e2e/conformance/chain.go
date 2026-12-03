@@ -144,10 +144,9 @@ func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 	if err := os.Setenv("FACTORY_ROLE_SOURCE", in.RoleDir); err != nil {
 		return openedSeat{}, err
 	}
-	if strings.TrimSpace(os.Getenv("FACTORY_PUBLISH_DRAFT_REPO")) == "" {
-		if err := os.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo); err != nil {
-			return openedSeat{}, err
-		}
+	repo, err := activeRepo()
+	if err != nil {
+		return openedSeat{}, err
 	}
 	if err := os.Setenv(harness.EnvEvidenceMutation, configuredMutation()); err != nil {
 		return openedSeat{}, err
@@ -159,11 +158,25 @@ func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 	if err != nil || len(fac) == 0 {
 		return openedSeat{}, fmt.Errorf("factories: %w", err)
 	}
-	factoryUID := fac[0].Name
-	if factoryUID == "" {
-		factoryUID = fac[0].ID
+	chosen := fac[0]
+	if name := strings.TrimSpace(os.Getenv("FACTORY_PRIMARY_NAME")); name != "" {
+		found := false
+		for _, factory := range fac {
+			if factory.Name == name {
+				chosen = factory
+				found = true
+				break
+			}
+		}
+		if !found {
+			return openedSeat{}, fmt.Errorf("missing factory %s", name)
+		}
 	}
-	factoryID := fac[0].ID
+	factoryUID := chosen.Name
+	if factoryUID == "" {
+		factoryUID = chosen.ID
+	}
+	factoryID := chosen.ID
 	if in.Server != nil {
 		in.Server.PutRoleCache(factoryID, in.Tree.SourceCommit, in.RoleDir)
 	}
@@ -187,7 +200,7 @@ func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 		FactoryID: factoryID, ProfileName: "scan", SourceOccurrenceKey: key,
 		CanonicalDigest: "digest-" + key, DefinitionDigest: "def", State: "accepted",
 		Intent: "new", Priority: "interactive", WorkItemID: item.ID, NeutralStage: true,
-		TargetRepository: activeRepo(),
+		TargetRepository: repo,
 		PrincipalJSON:    json.RawMessage(`{"kind":"api-key","actor":"api-key"}`),
 	})
 	if err != nil || !inv.Created {
@@ -308,7 +321,11 @@ func pinInvocation(ctx context.Context, dsn, invocationID, pin string) error {
 		return err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	_, err = conn.Exec(ctx, `UPDATE invocations SET pinned_head_sha = $2, target_repository = $3 WHERE id = $1`, invocationID, pin, activeRepo())
+	repo, err := activeRepo()
+	if err != nil {
+		return err
+	}
+	_, err = conn.Exec(ctx, `UPDATE invocations SET pinned_head_sha = $2, target_repository = $3 WHERE id = $1`, invocationID, pin, repo)
 	return err
 }
 

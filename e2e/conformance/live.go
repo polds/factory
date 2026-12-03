@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -110,7 +111,36 @@ func bootAndRunChain(ctx context.Context) error {
 	if modelURL == "" || modelKey == "" {
 		return errors.New("M1 inference env")
 	}
-	def, err := liveDefinition()
+	primary := strings.TrimSpace(os.Getenv("FACTORY_DEFINITION"))
+	second := strings.TrimSpace(os.Getenv("FACTORY_SECOND_DEFINITION"))
+	left, leftPins, err := loadFactoryPins(primary)
+	if err != nil {
+		return err
+	}
+	right, rightPins, err := loadFactoryPins(second)
+	if err != nil {
+		return err
+	}
+	if _, err := activeRepo(); err != nil {
+		return err
+	}
+	if left.Budget == nil || left.Budget.CeilingCents < 1 {
+		return errors.New("primary budget.ceilingCents is required")
+	}
+	if err := os.Setenv("FACTORY_PRIMARY_NAME", left.Name); err != nil {
+		return err
+	}
+	if strings.TrimSpace(os.Getenv("FACTORY_EVIDENCE_PACKAGE")) == "" {
+		if err := os.Setenv("FACTORY_EVIDENCE_PACKAGE", strings.TrimPrefix(left.Evidence.Package, "./")); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(os.Getenv("FACTORY_EVIDENCE_MUTATION")) == "" {
+		if err := os.Setenv("FACTORY_EVIDENCE_MUTATION", left.Evidence.Mutation); err != nil {
+			return err
+		}
+	}
+	def, err := stageDefinition(primary)
 	if err != nil {
 		return err
 	}
@@ -138,8 +168,9 @@ func bootAndRunChain(ctx context.Context) error {
 		InferenceModel: ModelID, SpendCapCents: WMaxCents,
 		WorkerPool: "standard", WorkerPlatform: "linux",
 		WorkerMaxConcurrent: 2, ScheduleGate: make(chan struct{}), Console: "off",
-		GitHubAppID: appID, GitHubAppKey: key,
-		GitHubAPIBase: strings.TrimSpace(os.Getenv("FACTORY_GITHUB_API_BASE")),
+		GitHubAppID: appID, GitHubAppKey: key, GitHubTokenMode: "app",
+		GitHubAPIBase:    strings.TrimSpace(os.Getenv("FACTORY_GITHUB_API_BASE")),
+		DefinitionSource: "api",
 		S3: artifacts.S3{
 			Endpoint:  strings.TrimSpace(os.Getenv("FACTORY_S3_ENDPOINT")),
 			Bucket:    envDefault("FACTORY_S3_BUCKET", "factory"),
@@ -176,11 +207,36 @@ func bootAndRunChain(ctx context.Context) error {
 	defer st.Close()
 	// The server keeps the App key in memory for publication after the seats
 	// finish. It must not stay in an environment a model tool can read.
+	if err := putDefinitionDir(ctx, "http://"+ln.Addr().String(), apiKey, right.Name, second); err != nil {
+		return err
+	}
+	factories, err := srv.ListFactories(ctx)
+	if err != nil {
+		return err
+	}
+	secondRole := strings.TrimSpace(os.Getenv("FACTORY_SECOND_ROLE_SOURCE"))
+	if secondRole == "" {
+		return errors.New("missing FACTORY_SECOND_ROLE_SOURCE")
+	}
+	sawPrimary, sawSecond := false, false
+	for _, factory := range factories {
+		switch factory.Name {
+		case left.Name:
+			sawPrimary = true
+			srv.PutRoleCache(factory.ID, leftPins.Commit, role)
+		case right.Name:
+			sawSecond = true
+			srv.PutRoleCache(factory.ID, rightPins.Commit, secondRole)
+		}
+	}
+	if !sawPrimary || !sawSecond {
+		return errors.New("both definition factories must be registered")
+	}
 	scrubDriverSecrets()
 	result, err := RunLive(ctx, ChainInput{
 		Server: srv, Store: st, DSN: raw, BaseURL: "http://" + ln.Addr().String(),
 		APIKey: apiKey, ModelURL: modelURL, ModelKey: modelKey, Price: price,
-		Tree: tree, RoleDir: role, Ceiling: CeilingCents, Mode: "live",
+		Tree: tree, RoleDir: role, Ceiling: left.Budget.CeilingCents, Mode: "live",
 	})
 	if err != nil {
 		return err
@@ -843,85 +899,85 @@ func withoutPool(dsn string) (string, error) {
 	return u.String(), nil
 }
 
-func liveDefinition() (string, error) {
-	root, err := os.MkdirTemp("", "dreaming-def-")
+func putDefinitionDir(ctx context.Context, base, key, name, dir string) error {
+	files, err := definitionPushFiles(dir)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(api.DefinitionPushRequest{Generation: 1, Files: files})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, strings.TrimRight(base, "/")+"/api/v1/factory/"+url.PathEscape(name)+"/definition", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		return fmt.Errorf("second definition HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
+}
+
+func definitionPushFiles(dir string) ([]api.DefinitionFile, error) {
+	var files []api.DefinitionFile
+	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files = append(files, api.DefinitionFile{Path: filepath.ToSlash(rel), Content: string(body)})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, errors.New("definition directory is empty")
+	}
+	return files, nil
+}
+
+func stageDefinition(src string) (string, error) {
+	dst, err := os.MkdirTemp("", "factory-def-")
 	if err != nil {
 		return "", err
 	}
-	files := map[string]string{
-		"factory.yaml": `
-schemaVersion: v1alpha1
-name: pipe
-repositories:
-  - { codeForge: GITHUB, owner: northstar-ai-labs, name: dreaming }
-roleSource:
-  repo: { codeForge: GITHUB, owner: northstar-ai-labs, name: dreaming }
-  roster: { path: org/roster.yaml }
-  seats:
-    pathTemplate: "org/agents/{slug}/{file}"
-    files: [AGENTS.md, HEARTBEAT.md, SOUL.md, TOOLS.md]
-native:
-  limits: { maxDepth: 2, absoluteMaxDepth: 8 }
-  root: nils-aaberg
-  implementer: viktor-halas
-  reviewer: oskar-lindgren
-  seats: [nils-aaberg, beatriz-salgado, viktor-halas, oskar-lindgren]
-budget:
-  ceilingCents: 2500
-evidence:
-  package: oracle
-  mutation: oracle/tenant_test.go
-publish:
-  enabled: true
-  repo: { codeForge: GITHUB, owner: northstar-ai-labs, name: dreaming }
-  issueKey: dreaming#454
-  refPrefix: factory/dreaming-454-
-  title: "Factory: DB-backed tenant-isolation tests (#454)"
-inference:
-  rates:
-    prompt_byte_cap: 400000
-    max_tokens: 8192
-    models:
-      - name: "nous/claude-sonnet-5.5"
-        input_cost_per_token: "0.000003"
-        output_cost_per_token: "0.000015"
-        cache_creation_input_token_cost: "0.00000375"
-      - name: fallback
-        input_cost_per_token: "0.000003"
-        output_cost_per_token: "0.000015"
-agentDefaults:
-  model: auto
-  runner: local
-  pool: standard
-pipeline:
-  stages: [planning]
-  agents:
-    planning: worker
-`,
-		"agents/worker/agent.md": strings.TrimSpace(`
----
-description: worker does one stage.
-agentType: IMPLEMENT
-model: bound-model
----
-
-Do the stage.
-`) + "\n",
-		"runners/local.yaml": `
-description: Local runner
-platform:
-  os: linux
-  arch: x86_64
-`,
-	}
-	for rel, body := range files {
-		path := filepath.Join(root, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return "", err
+	err = filepath.WalkDir(src, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			return "", err
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
 		}
+		target := filepath.Join(dst, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, body, 0o644)
+	})
+	if err != nil {
+		_ = os.RemoveAll(dst)
+		return "", err
 	}
-	return root, nil
+	return dst, nil
 }

@@ -54,6 +54,10 @@ func rehearse(t *testing.T, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo)
+	t.Setenv("FACTORY_REF_PREFIX", RefPrefix)
+	t.Setenv("FACTORY_ISSUE_KEY", "dreaming#454")
+	t.Setenv("DREAMING_PIN", tree.SourceCommit)
 	var calls int
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
@@ -654,7 +658,7 @@ func secondDispatch(t *testing.T, ctx context.Context, role, pin string, git *ch
 	if err != nil {
 		t.Fatal(err)
 	}
-	rawBlobs, _ := json.Marshal(blobs)
+	rawBlobs, _ := json.Marshal(map[string]any{"primary": blobs, "second": blobs})
 	job := t.TempDir()
 	jobPath := filepath.Join(job, "job.json")
 	if err := os.WriteFile(jobPath, []byte(`{"tests":{"TestProducedHeadReviewerPipeline":"pass","TestDraftPublishRequiresReviewerPass":"pass","TestRunSpendHardStop":"pass","TestHarnessSecretsNotInProc":"pass"},"allowlist":"pass","reexec":true,"hits":0}`), 0o644); err != nil {
@@ -669,6 +673,9 @@ func secondDispatch(t *testing.T, ctx context.Context, role, pin string, git *ch
 	t.Setenv("FACTORY_ROLE_SOURCE", role)
 	t.Setenv("ROLE_BLOBS", string(rawBlobs))
 	t.Setenv("DREAMING_PIN", pin)
+	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo)
+	t.Setenv("FACTORY_REF_PREFIX", RefPrefix)
+	t.Setenv("FACTORY_ISSUE_KEY", "dreaming#454")
 	t.Setenv("CONFIRM", ConfirmValue)
 	t.Setenv("FACTORY_SHA", shas[2])
 	t.Setenv("FACTORY_GIT_DIR", repo)
@@ -829,7 +836,7 @@ func TestGatherPassesAndRunsChain(t *testing.T) {
 		}
 		shas = append(shas, strings.TrimSpace(string(out)))
 	}
-	rawBlobs, err := json.Marshal(blobs)
+	rawBlobs, err := json.Marshal(map[string]any{"primary": blobs, "second": blobs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -853,6 +860,9 @@ func TestGatherPassesAndRunsChain(t *testing.T) {
 	t.Setenv("FACTORY_ROLE_SOURCE", dir)
 	t.Setenv("ROLE_BLOBS", string(rawBlobs))
 	t.Setenv("DREAMING_PIN", pin)
+	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo)
+	t.Setenv("FACTORY_REF_PREFIX", RefPrefix)
+	t.Setenv("FACTORY_ISSUE_KEY", "dreaming#454")
 	t.Setenv("CONFIRM", ConfirmValue)
 	t.Setenv("FACTORY_SHA", shas[2])
 	t.Setenv("FACTORY_GIT_DIR", repo)
