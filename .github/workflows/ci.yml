@@ -787,8 +787,7 @@ jobs:
         with:
           platforms: arm64
           # OCI index digest of qemu-v10.2.3-68, not a per-platform manifest.
-          image: "tonistiigi/binfmt:qemu-v10.2.3-68\
-            @sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"
+          image: tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
       - name: Build the task and harness images for linux/arm64
         run: ./spike/m2/check-image-platform.sh linux/arm64
 
