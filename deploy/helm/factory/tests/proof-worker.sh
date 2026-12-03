@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Proof pool render. A worker with proof: true fails if setupCommand or
+# Locked worker render. securityProfile locked fails if setupCommand or
 # teardownCommand is set. Absent commands leave both keys out of the config.
-# A worker without proof still renders a configured command.
+# A worker with no profile still renders a configured command.
+# workers[].proof is not a chart field. The registry stays ghcr.io/acme.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -17,19 +18,26 @@ render() {
   "${HELM}" template factory "${chart}" "${ns[@]}" "$@"
 }
 
-proof_config() {
+locked_config() {
   awk '
-    $0 ~ /worker_id: "proof-worker"/ {p=1}
-    p && $0 ~ /worker_id: "/ && $0 !~ /worker_id: "proof-worker"/ {p=0}
+    $0 ~ /worker_id: "locked-worker"/ {p=1}
+    p && $0 ~ /worker_id: "/ && $0 !~ /worker_id: "locked-worker"/ {p=0}
     p {print}
   '
 }
 
-echo "proof pool omits setup and teardown"
-cfg="$(render | proof_config)"
-printf '%s\n' "${cfg}" | grep -q 'worker_id: "proof-worker"'
+echo "registry stays ghcr.io/acme"
+render | grep -q 'ghcr.io/acme'
+if render | grep -q 'workers\[\]\.proof\|proof: true\|worker_id: "proof-worker"'; then
+  echo "workers[].proof is still rendered" >&2
+  exit 1
+fi
+
+echo "locked worker omits setup and teardown"
+cfg="$(render | locked_config)"
+printf '%s\n' "${cfg}" | grep -q 'worker_id: "locked-worker"'
 if printf '%s\n' "${cfg}" | grep -Eq 'setup_command:|teardown_command:'; then
-  echo "proof pool rendered a setup or teardown command" >&2
+  echo "locked worker rendered a setup or teardown command" >&2
   printf '%s\n' "${cfg}" >&2
   exit 1
 fi
@@ -43,8 +51,8 @@ inject_values() {
 import pathlib, sys
 src, key, value, which, dest = sys.argv[1:]
 text = pathlib.Path(src).read_text()
-if which == "proof":
-    start = text.index("  - name: proof\n")
+if which == "locked":
+    start = text.index("  - name: locked\n")
 else:
     start = text.index("  - name: standard\n")
 rel = text[start:]
@@ -61,13 +69,13 @@ refuse() {
   local err values
   err="$(mktemp)"
   values="$(mktemp)"
-  inject_values "$key" "echo-${label}" proof "$values"
+  inject_values "$key" "echo-${label}" locked "$values"
   if render -f "$values" >/dev/null 2>"${err}"; then
     echo "${label}: rendering succeeded" >&2
     rm -f "${err}" "$values"
     exit 1
   fi
-  if ! grep -q "proof pool proof cannot set setupCommand or teardownCommand" "${err}"; then
+  if ! grep -q "locked worker locked cannot set setupCommand or teardownCommand" "${err}"; then
     echo "${label}: unexpected render error" >&2
     cat "${err}" >&2
     rm -f "${err}" "$values"
@@ -80,7 +88,34 @@ refuse() {
 refuse "setupCommand" setupCommand
 refuse "teardownCommand" teardownCommand
 
-echo "legacy pool still renders setup_command"
+echo "workers[].proof fails the render"
+proof_err="$(mktemp)"
+proof_values="$(mktemp)"
+python3 - "$root/deploy/helm/factory/values.yaml" "$proof_values" <<'PY'
+import pathlib, sys
+src, dest = sys.argv[1:]
+text = pathlib.Path(src).read_text()
+old = "  - name: locked\n    enabled: true\n    securityProfile: locked\n"
+new = "  - name: locked\n    enabled: true\n    proof: true\n"
+if old not in text:
+    raise SystemExit("locked worker marker missing")
+pathlib.Path(dest).write_text(text.replace(old, new, 1))
+PY
+if render -f "$proof_values" >/dev/null 2>"${proof_err}"; then
+  echo "proof: true rendered" >&2
+  rm -f "${proof_err}" "$proof_values"
+  exit 1
+fi
+if ! grep -q "workers\[\]\.proof is gone" "${proof_err}"; then
+  echo "proof: true unexpected render error" >&2
+  cat "${proof_err}" >&2
+  rm -f "${proof_err}" "$proof_values"
+  exit 1
+fi
+rm -f "${proof_err}" "$proof_values"
+echo "proof: true refused"
+
+echo "worker with no profile still renders setup_command"
 legacy_values="$(mktemp)"
 inject_values setupCommand echo-legacy standard "$legacy_values"
 legacy="$(render -f "$legacy_values")"
@@ -90,10 +125,14 @@ printf '%s\n' "${legacy}" | awk '
   p && $0 ~ /worker_id: "/ && $0 !~ /worker_id: "k8s-standard"/ {p=0}
   p {print}
 ' | grep -q 'setup_command: |-'
-proof_after="$(printf '%s\n' "${legacy}" | proof_config)"
-if printf '%s\n' "${proof_after}" | grep -Eq 'setup_command:|teardown_command:'; then
-  echo "legacy setup leaked into the proof pool" >&2
+locked_after="$(printf '%s\n' "${legacy}" | locked_config)"
+if printf '%s\n' "${locked_after}" | grep -Eq 'setup_command:|teardown_command:'; then
+  echo "legacy setup leaked into the locked worker" >&2
+  exit 1
+fi
+if ! printf '%s\n' "${legacy}" | grep -q 'ghcr.io/acme'; then
+  echo "registry changed" >&2
   exit 1
 fi
 
-echo "proof worker render PASS"
+echo "locked worker render PASS"

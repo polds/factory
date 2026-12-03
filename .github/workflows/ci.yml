@@ -274,8 +274,8 @@ jobs:
         run: ./spike/m3/run_test.sh
       - name: M5 run.sh unit tests
         run: ./spike/m5/run_test.sh
-      - name: Dreaming offline preflight
-        run: MODE=offline ./spike/dreaming/run_test.sh
+      - name: Conformance offline
+        run: MODE=offline ./e2e/conformance/run_test.sh
       - name: Target-agnostic denylist unit test
         run: scripts/check-target-agnostic_test.sh
 

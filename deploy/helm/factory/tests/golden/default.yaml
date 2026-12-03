@@ -324,7 +324,7 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: factory-worker-proof
+  name: factory-worker-locked
   namespace: factory
   labels:
     helm.sh/chart: factory-0.1.0
@@ -333,7 +333,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: factory
     app.kubernetes.io/component: worker
-    factory.dev/pool: "proof"
+    factory.dev/pool: "locked"
 spec:
   replicas: 1
   selector:
@@ -341,19 +341,19 @@ spec:
       app.kubernetes.io/name: factory
       app.kubernetes.io/instance: factory
       app.kubernetes.io/component: worker
-      factory.dev/pool: "proof"
+      factory.dev/pool: "locked"
   template:
     metadata:
       labels:
         app.kubernetes.io/name: factory
         app.kubernetes.io/instance: factory
         app.kubernetes.io/component: worker
-        factory.dev/pool: "proof"
+        factory.dev/pool: "locked"
       annotations:
-        checksum/config: e8103bce0deb92c124d47a8ddb4e44fa02fa2e446223607242730e42cad730a0
+        checksum/config: 2c82a02f37f56f433e95ddf3822d6543c344460c0218201536c189d2a2887390
     spec:
       terminationGracePeriodSeconds: 600
-      serviceAccountName: factory-worker-proof
+      serviceAccountName: factory-worker-locked
       automountServiceAccountToken: true
       imagePullSecrets:
         - name: ghcr-pull
@@ -408,7 +408,7 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: factory-worker-proof-config
+            name: factory-worker-locked-config
 ---
 # Source: factory/templates/render.yaml
 apiVersion: networking.k8s.io/v1
@@ -467,7 +467,7 @@ metadata:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: factory-worker-proof
+  name: factory-worker-locked
   namespace: factory
   labels:
     helm.sh/chart: factory-0.1.0
@@ -476,7 +476,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: factory
     app.kubernetes.io/component: worker
-    factory.dev/pool: "proof"
+    factory.dev/pool: "locked"
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "-10"
@@ -524,7 +524,7 @@ data:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: factory-worker-proof-config
+  name: factory-worker-locked-config
   namespace: factory
   labels:
     helm.sh/chart: factory-0.1.0
@@ -533,14 +533,14 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: factory
     app.kubernetes.io/component: worker
-    factory.dev/pool: "proof"
+    factory.dev/pool: "locked"
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "-10"
     helm.sh/hook-delete-policy: before-hook-creation
 data:
   config.yaml: |
-    worker_id: "proof-worker"
+    worker_id: "locked-worker"
     cleanup: true
     max_concurrent_tasks: 1
     collect_task_logs: true
@@ -593,7 +593,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: factory-worker-proof
+  name: factory-worker-locked
   namespace: factory-runs
   labels:
     helm.sh/chart: factory-0.1.0
@@ -602,7 +602,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: factory
     app.kubernetes.io/component: worker
-    factory.dev/pool: "proof"
+    factory.dev/pool: "locked"
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "-10"
@@ -653,7 +653,7 @@ roleRef:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: factory-worker-proof
+  name: factory-worker-locked
   namespace: factory-runs
   labels:
     helm.sh/chart: factory-0.1.0
@@ -662,19 +662,19 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: factory
     app.kubernetes.io/component: worker
-    factory.dev/pool: "proof"
+    factory.dev/pool: "locked"
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "-10"
     helm.sh/hook-delete-policy: before-hook-creation
 subjects:
   - kind: ServiceAccount
-    name: factory-worker-proof
+    name: factory-worker-locked
     namespace: factory
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: factory-worker-proof
+  name: factory-worker-locked
 ---
 # Source: factory/templates/render.yaml
 apiVersion: batch/v1
@@ -789,7 +789,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: factory-worker-proof-preflight
+  name: factory-worker-locked-preflight
   namespace: factory
   labels:
     helm.sh/chart: factory-0.1.0
@@ -798,7 +798,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: factory
     app.kubernetes.io/component: preflight
-    factory.dev/pool: "proof"
+    factory.dev/pool: "locked"
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "5"
@@ -813,10 +813,10 @@ spec:
         app.kubernetes.io/name: factory
         app.kubernetes.io/instance: factory
         app.kubernetes.io/component: preflight
-        factory.dev/pool: "proof"
+        factory.dev/pool: "locked"
     spec:
       restartPolicy: Never
-      serviceAccountName: factory-worker-proof
+      serviceAccountName: factory-worker-locked
       automountServiceAccountToken: true
       terminationGracePeriodSeconds: 30
       imagePullSecrets:
@@ -892,7 +892,7 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: factory-worker-proof-config
+            name: factory-worker-locked-config
 ---
 # Source: factory/templates/render.yaml
 apiVersion: batch/v1

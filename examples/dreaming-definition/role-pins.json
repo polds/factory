@@ -1,0 +1,22 @@
+{
+  "blobs": {
+    "org/agents/beatriz-salgado/AGENTS.md": "bc2ee19f3d010c6c4705fe6edce20185041e4d32",
+    "org/agents/beatriz-salgado/HEARTBEAT.md": "e66b4be0181569517905ba3c6e648e1c986e1def",
+    "org/agents/beatriz-salgado/SOUL.md": "ead87eef6740bbb1764ab754121ea348bb40bdc2",
+    "org/agents/beatriz-salgado/TOOLS.md": "432b6aab7ec668c178e29ff794387f12f9b77345",
+    "org/agents/nils-aaberg/AGENTS.md": "9d9dd37f7ea6b1b03472ffaca72969c34ddd12ed",
+    "org/agents/nils-aaberg/HEARTBEAT.md": "2d215cee97888f817d859d58609cecef730e2811",
+    "org/agents/nils-aaberg/SOUL.md": "ae455e65da4c5720e64f923645d51e4cf95e3d8a",
+    "org/agents/nils-aaberg/TOOLS.md": "335341e43c5e740eba035b881a8c9d74366a9d30",
+    "org/agents/oskar-lindgren/AGENTS.md": "a4ce6889c021a769db4540a1f4070c68d8ddb7ce",
+    "org/agents/oskar-lindgren/HEARTBEAT.md": "5eed5580610898ba82ed0f9a3aa6b23a2745da19",
+    "org/agents/oskar-lindgren/SOUL.md": "9f0cc558599a79b013513a417b5b9780bb97f612",
+    "org/agents/oskar-lindgren/TOOLS.md": "d7740b6fd0b1153433a406f6cc1fd1b745dcc4b0",
+    "org/agents/viktor-halas/AGENTS.md": "7d8e82cfcec0d41e0a4cd2697414665cd5bccea7",
+    "org/agents/viktor-halas/HEARTBEAT.md": "440640ed57170284c98735a08dfb9c80f75633fd",
+    "org/agents/viktor-halas/SOUL.md": "94a9a956adc91a3fe112fce38ea09c9863b9e347",
+    "org/agents/viktor-halas/TOOLS.md": "5c890e0296ac062327b23e60de17a1720274e860",
+    "org/roster.yaml": "5e0c72c6696edacda76d66e30b960338a6671374"
+  },
+  "commit": "a18fbb6b0e29442872f09e704be996208d0e6e8d"
+}

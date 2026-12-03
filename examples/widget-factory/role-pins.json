@@ -1,0 +1,9 @@
+{
+  "blobs": {
+    "team/roles/lead/ROLE.md": "013f5b16ab03bbe70b15bceaf89f44dea710d816",
+    "team/roles/reviewer/ROLE.md": "638035d3e14443b28782ab2a2bcc89b3a5815505",
+    "team/roles/worker/ROLE.md": "3b2380c6ac0f58d1efb307ace823c4c4caaff254",
+    "team/roster.yaml": "44ec6e6fa2a836d2676e637535da7ed7ac6da789"
+  },
+  "commit": "bc602bf467836362e8f6ee9784e2540904ab99c1"
+}
