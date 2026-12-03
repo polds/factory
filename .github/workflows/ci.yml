@@ -588,7 +588,8 @@ jobs:
 
   m7-offline:
     name: m7 offline e2e
-    runs-on: ubuntu-latest
+    # kind ctr import --all-platforms fails on ubuntu-26.04 when a multi-arch image lacks other-platform content (busybox:1.36, run 47049666020).
+    runs-on: ubuntu-24.04
     # No needs: this job runs in parallel with the other required jobs.
     # Kind plus the factoryd image build is the long pole. Helm goldens
     # are the separate helm job so this wall time is the cluster e2e.
