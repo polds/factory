@@ -39,6 +39,8 @@
 #                          and Go/TypeScript console golden parity
 #   factory/config         validate definition trees; succeed without
 #                          validating when those paths did not change
+#   target denylist        scripts/check-target-agnostic.sh on non-test
+#                          internal/ and cmd/
 #
 # Not required, and not workflows yet:
 #   markdownlint           docs are prose; a default ruleset fights the house style
@@ -274,6 +276,8 @@ jobs:
         run: ./spike/m5/run_test.sh
       - name: Dreaming offline preflight
         run: MODE=offline ./spike/dreaming/run_test.sh
+      - name: Target-agnostic denylist unit test
+        run: scripts/check-target-agnostic_test.sh
 
   yaml:
     name: yaml
@@ -988,7 +992,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Target-agnostic denylist
+        run: scripts/check-target-agnostic.sh
       - name: Fail unless every required job succeeded
+        if: always()
         env:
           GO_LINT: ${{ needs.go-lint.result }}
           GO_BUILD: ${{ needs.go-build.result }}
