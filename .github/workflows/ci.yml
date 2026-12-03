@@ -476,7 +476,8 @@ jobs:
 
   m5-offline:
     name: m5 offline e2e
-    runs-on: ubuntu-latest
+    # Playwright 1.58.2 has no chromium build for ubuntu26.04 (ubuntu-latest rolled 2026-11).
+    runs-on: ubuntu-24.04
     # Image builds plus the offline day. The offline copy sets the
     # implementer idleTimeoutMinutes to 1. Live and live-ci keep 5.
     # day.spec.ts still waits up to 8 minutes for the Done card.
