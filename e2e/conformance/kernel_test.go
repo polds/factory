@@ -140,6 +140,7 @@ func TestDriverKernelAncestors(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	primary, second := writeLivePair(t)
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + home,
@@ -158,6 +159,12 @@ func TestDriverKernelAncestors(t *testing.T) {
 		"FACTORY_EVIDENCE_PACKAGE=oracle",
 		"FACTORY_EVIDENCE_MUTATION=oracle/tenant_test.go",
 		"DREAMING_PIN=" + pin,
+		"FACTORY_PUBLISH_DRAFT_REPO=" + DreamingRepo,
+		"FACTORY_REF_PREFIX=" + RefPrefix,
+		"FACTORY_ISSUE_KEY=dreaming#454",
+		"FACTORY_DEFINITION=" + primary,
+		"FACTORY_SECOND_DEFINITION=" + second,
+		"FACTORY_SECOND_ROLE_SOURCE=" + dir,
 		"CONFIRM=" + ConfirmValue,
 		"FACTORY_MODEL_KEY_FD=3",
 		"ZZ_DRIVER_SECRET=zz-driver-app-key-sentinel",

@@ -102,6 +102,17 @@ func bootAndRunChain(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+	} else {
+		// The chain process drops the app private key before it starts, and
+		// a second factory is refused in pat mode. This key is generated in
+		// memory for that registration. It is not a stand-in for the operator's
+		// publish credential, and it is not written to the environment.
+		var err error
+		key, err = rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			return err
+		}
+		appID = 1
 	}
 	modelURL := strings.TrimRight(strings.TrimSpace(os.Getenv("M1_OPENAI_BASE_URL")), "/")
 	modelKey := strings.TrimSpace(loadedModelKey)

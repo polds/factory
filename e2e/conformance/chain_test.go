@@ -54,10 +54,7 @@ func rehearse(t *testing.T, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo)
-	t.Setenv("FACTORY_REF_PREFIX", RefPrefix)
-	t.Setenv("FACTORY_ISSUE_KEY", "dreaming#454")
-	t.Setenv("DREAMING_PIN", tree.SourceCommit)
+	setPublishEnv(t, tree.SourceCommit)
 	var calls int
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
@@ -554,6 +551,7 @@ func TestOpenDraftMismatchIsFailed(t *testing.T) {
 	}
 	git := newChainGitHub(t)
 	git.mismatch = true
+	setPublishEnv(t, tree.SourceCommit)
 	boot := bootChain(t, string(price), model.URL, git.srv.URL, key)
 	result, err := RunChain(ctx, ChainInput{
 		Server: boot.srv, Store: boot.st, DSN: boot.dsn, BaseURL: boot.base, ModelURL: model.URL,
@@ -605,6 +603,7 @@ func rehearseSkip(t *testing.T) {
 		t.Fatal(err)
 	}
 	git := newChainGitHub(t)
+	setPublishEnv(t, tree.SourceCommit)
 	boot := bootChain(t, string(price), model.URL, git.srv.URL, key)
 	result, err := RunChain(ctx, ChainInput{
 		Server: boot.srv, Store: boot.st, DSN: boot.dsn, BaseURL: boot.base, ModelURL: model.URL,
@@ -616,6 +615,43 @@ func rehearseSkip(t *testing.T) {
 	if calls < 2 || !result.Published || git.pulls() != 1 {
 		t.Fatalf("mutation did not publish: calls %d published %v pulls %d", calls, result.Published, git.pulls())
 	}
+}
+
+func setPublishEnv(t *testing.T, pin string) {
+	t.Helper()
+	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo)
+	t.Setenv("FACTORY_REF_PREFIX", RefPrefix)
+	t.Setenv("FACTORY_ISSUE_KEY", "dreaming#454")
+	if pin != "" {
+		t.Setenv("DREAMING_PIN", pin)
+	}
+}
+
+func writeLivePair(t *testing.T) (primary, second string) {
+	t.Helper()
+	primary = writeChainDefinition(t)
+	second = writeChainDefinition(t)
+	writeRolePins(t, primary)
+	writeRolePins(t, second)
+	raw, err := os.ReadFile(filepath.Join(second, "factory.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := strings.ReplaceAll(string(raw), "name: pipe", "name: widget")
+	next = strings.ReplaceAll(next, "owner: northstar-ai-labs, name: dreaming", "owner: example, name: widget")
+	next = strings.Replace(next, "issueKey: dreaming#454", "issueKey: widget#1", 1)
+	next = strings.Replace(next, "refPrefix: factory/dreaming-454-", "refPrefix: factory/draft-", 1)
+	next = strings.Replace(next, "ceilingCents: 2500", "ceilingCents: 900", 1)
+	if err := os.WriteFile(filepath.Join(second, "factory.yaml"), []byte(next), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return primary, second
+}
+
+func writeRolePins(t *testing.T, dir string) {
+	t.Helper()
+	body := `{"commit":"` + strings.Repeat("ab", 20) + `","blobs":{"org/roster.yaml":"` + strings.Repeat("cd", 20) + `"}}` + "\n"
+	mustFile(t, filepath.Join(dir, "role-pins.json"), body)
 }
 
 func modelInfoBody() string {
@@ -881,6 +917,10 @@ func TestGatherPassesAndRunsChain(t *testing.T) {
 	t.Setenv("DREAMING_PIN", pin)
 	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "tenantpkg")
 	t.Setenv("FACTORY_EVIDENCE_MUTATION", "tenantpkg/tenant_test.go")
+	primary, second := writeLivePair(t)
+	t.Setenv("FACTORY_DEFINITION", primary)
+	t.Setenv("FACTORY_SECOND_DEFINITION", second)
+	t.Setenv("FACTORY_SECOND_ROLE_SOURCE", dir)
 	t.Setenv("FACTORY_SECRET_NAMES", "M1_OPENAI_BASE_URL,M1_OPENAI_API_KEY,M6_GITHUB_APP_ID,M6_GITHUB_APP_PRIVATE_KEY")
 	t.Setenv("FACTORY_SWEEP_LOG", sweepLog)
 	t.Cleanup(func() { _ = os.Remove("preflight.json") })
