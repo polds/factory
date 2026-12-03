@@ -30,6 +30,9 @@ controlPlane:
       value: http://m7-router.factory.svc.cluster.local:8080/v1
     - name: FACTORY_GITHUB_TOKEN_MODE
       value: pat
+  # Operator mode mounts an empty definition dir, so the boot file is not
+  # present. This name is the one factory that receives bootstrap secrets.
+  bootstrapFactory: m7
   extraEnvFrom:
     - secretRef:
         name: m7-runtime
@@ -37,7 +40,7 @@ controlPlane:
     files:
       factory.yaml: |
         schemaVersion: v1alpha1
-        name: dev
+        name: m7
         description: Unused in operator mode. The operator publishes the definition.
 
 postgresql:

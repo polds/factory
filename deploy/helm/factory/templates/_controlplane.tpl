@@ -145,6 +145,10 @@ spec:
             - name: FACTORY_SECRET_ALLOWLIST
               value: {{ include "factory.secretProjectionAllowlist" . | quote }}
             {{- end }}
+            {{- with .Values.controlPlane.bootstrapFactory }}
+            - name: FACTORY_BOOTSTRAP_FACTORY
+              value: {{ . | quote }}
+            {{- end }}
             {{- range $name, $_ := .Values.controlPlane.bootstrapSecrets }}
             - name: FACTORY_BOOTSTRAP_SECRET_{{ $name }}
               valueFrom:

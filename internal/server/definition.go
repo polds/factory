@@ -79,6 +79,11 @@ func (s *Server) applyTreeDir(ctx context.Context, tree *definition.Tree, dir st
 		return "", err
 	}
 	applied.SingleFactory = s.patMode()
+	_, lookupErr := s.store.GetFactory(ctx, tree.Factory.Name)
+	created := errors.Is(lookupErr, store.ErrNotFound)
+	if lookupErr != nil && !created {
+		return "", lookupErr
+	}
 	id, err := s.store.ApplyDefinition(ctx, tree.Factory.Name, applied)
 	if errors.Is(err, store.ErrSecondFactory) {
 		return "", errors.New("server: FACTORY_GITHUB_TOKEN_MODE=pat refuses a second factory")
@@ -120,7 +125,7 @@ func (s *Server) applyTreeDir(ctx context.Context, tree *definition.Tree, dir st
 	if err := s.syncDefinition(ctx, tree); err != nil {
 		return "", err
 	}
-	if err := s.syncFactoryScope(ctx, fac.ID, tree, dir); err != nil {
+	if err := s.syncFactoryScope(ctx, fac.ID, tree, dir, created); err != nil {
 		return "", err
 	}
 	return id, nil
@@ -161,7 +166,7 @@ func (s *Server) applyDefaultRates(tree *definition.Tree) error {
 	return nil
 }
 
-func (s *Server) syncFactoryScope(ctx context.Context, factoryID string, tree *definition.Tree, dir string) error {
+func (s *Server) syncFactoryScope(ctx context.Context, factoryID string, tree *definition.Tree, dir string, created bool) error {
 	if s.store == nil || tree == nil {
 		return nil
 	}
@@ -181,24 +186,70 @@ func (s *Server) syncFactoryScope(ctx context.Context, factoryID string, tree *d
 	if _, _, err := s.store.EnsureFactoryKey(ctx, factoryID); err != nil {
 		return err
 	}
-	if dir == s.cfg.DefinitionPath {
-		s.bindBootstrapSecrets(factoryID)
-	}
+	fromBootPath := dir != "" && dir == s.cfg.DefinitionPath
+	s.bindBootstrapSecrets(factoryID, tree.Factory.Name, created, fromBootPath)
 	return nil
 }
 
-func (s *Server) bindBootstrapSecrets(factoryID string) {
+// bootstrapName is the factory that receives FACTORY_BOOTSTRAP_SECRET_*.
+// FACTORY_BOOTSTRAP_FACTORY wins. Otherwise the name is the boot definition's
+// factory.yaml name, read once from DefinitionPath.
+func (s *Server) bootstrapName() string {
+	if name := strings.TrimSpace(s.cfg.BootstrapFactory); name != "" {
+		return name
+	}
+	s.mu.Lock()
+	name, read := s.bootDefinitionName, s.bootDefinitionRead
+	s.mu.Unlock()
+	if read {
+		return name
+	}
+	name = factoryDeclaredName(s.cfg.DefinitionPath)
+	s.mu.Lock()
+	if !s.bootDefinitionRead {
+		s.bootDefinitionName = name
+		s.bootDefinitionRead = true
+	} else {
+		name = s.bootDefinitionName
+	}
+	s.mu.Unlock()
+	return name
+}
+
+func factoryDeclaredName(dir string) string {
+	if strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	tree, _ := definition.LoadDir(dir)
+	if tree == nil {
+		return ""
+	}
+	return strings.TrimSpace(tree.Factory.Name)
+}
+
+// bindBootstrapSecrets copies FACTORY_BOOTSTRAP_SECRET_* onto the one factory
+// whose declared name is the bootstrap name. A create from the definition
+// path or from an API staging directory both qualify. An update does not,
+// except the boot-path apply on process start, which re-copies the grant
+// onto the factory that already has that name. A rename of another factory
+// onto the name does not receive it, including after the original factory
+// already holds the grant.
+func (s *Server) bindBootstrapSecrets(factoryID, declaredName string, created, fromBootPath bool) {
 	if factoryID == "" || len(s.cfg.BootstrapSecrets) == 0 {
+		return
+	}
+	if strings.TrimSpace(declaredName) != s.bootstrapName() || s.bootstrapName() == "" {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.bootstrapFactoryID == "" {
-		s.bootstrapFactoryID = factoryID
-	}
-	if factoryID != s.bootstrapFactoryID {
+	if s.bootstrapFactoryID != "" && s.bootstrapFactoryID != factoryID {
 		return
 	}
+	if !created && s.bootstrapFactoryID == "" && !fromBootPath {
+		return
+	}
+	s.bootstrapFactoryID = factoryID
 	next := map[string]map[string]string{}
 	for id, grants := range s.cfg.FactorySecrets {
 		copied := make(map[string]string, len(grants))

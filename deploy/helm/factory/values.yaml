@@ -77,6 +77,11 @@ controlPlane:
   # FACTORY_SECRET_<NAME> is not written and does not resolve.
   # NAME matches [A-Z][A-Z0-9_]*.
   bootstrapSecrets: {}
+  # Name of the one factory that receives bootstrapSecrets. Empty reads the
+  # name from the boot definition mounted at controlPlane.definition.mountPath.
+  # The env is FACTORY_BOOTSTRAP_FACTORY. A later factory, and a rename onto
+  # this name, does not receive the grant.
+  bootstrapFactory: ""
   # Secrets for factories whose ids are already known. The chart key is
   # <factoryID>.<NAME> (a slash is not a valid Kubernetes Secret key). The
   # process env key is FACTORY_SECRET_<factoryID>__<NAME>.

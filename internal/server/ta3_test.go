@@ -56,11 +56,14 @@ func TestWebhookSecretFollowsFactory(t *testing.T) {
 }
 
 func TestBootstrapSecretBindsAfterCreate(t *testing.T) {
-	s := &Server{cfg: Config{BootstrapSecrets: map[string]string{"WIDGET_TOKEN": "boot-value"}}}
+	s := &Server{cfg: Config{
+		BootstrapFactory: "boot",
+		BootstrapSecrets: map[string]string{"WIDGET_TOKEN": "boot-value"},
+	}}
 	if _, err := s.resolveFactorySecret(context.Background(), "fac_boot", "WIDGET_TOKEN"); err == nil {
 		t.Fatal("bootstrap secret resolved before create")
 	}
-	s.bindBootstrapSecrets("fac_boot")
+	s.bindBootstrapSecrets("fac_boot", "boot", true, false)
 	got, err := s.resolveFactorySecret(context.Background(), "fac_boot", "WIDGET_TOKEN")
 	if err != nil || got != "boot-value" {
 		t.Fatalf("after create %q %v", got, err)
@@ -123,9 +126,12 @@ func TestEmptyGrantMapDoesNotResolveSharedSecret(t *testing.T) {
 }
 
 func TestBootstrapDoesNotCrossFactories(t *testing.T) {
-	s := &Server{cfg: Config{BootstrapSecrets: map[string]string{"WIDGET_TOKEN": "boot-value"}}}
-	s.bindBootstrapSecrets("fac_boot")
-	s.bindBootstrapSecrets("fac_other")
+	s := &Server{cfg: Config{
+		BootstrapFactory: "boot",
+		BootstrapSecrets: map[string]string{"WIDGET_TOKEN": "boot-value"},
+	}}
+	s.bindBootstrapSecrets("fac_boot", "boot", true, false)
+	s.bindBootstrapSecrets("fac_other", "other", true, false)
 	got, err := s.resolveFactorySecret(context.Background(), "fac_boot", "WIDGET_TOKEN")
 	if err != nil || got != "boot-value" {
 		t.Fatalf("bootstrap %q %v", got, err)
@@ -190,13 +196,16 @@ func TestFrozenPriceDoesNotReadProcessEnv(t *testing.T) {
 }
 
 func TestBindBootstrapDoesNotRaceResolve(t *testing.T) {
-	s := &Server{cfg: Config{BootstrapSecrets: map[string]string{"WIDGET_TOKEN": "boot-value"}}}
+	s := &Server{cfg: Config{
+		BootstrapFactory: "boot",
+		BootstrapSecrets: map[string]string{"WIDGET_TOKEN": "boot-value"},
+	}}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 200; i++ {
-			s.bindBootstrapSecrets("fac_boot")
+			s.bindBootstrapSecrets("fac_boot", "boot", true, false)
 		}
 	}()
 	go func() {

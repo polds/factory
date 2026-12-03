@@ -57,8 +57,13 @@ type Config struct {
 	// An unprefixed FACTORY_SECRET_<NAME> is not an entry.
 	FactorySecrets map[string]map[string]string
 	// BootstrapSecrets are provisioned before the bootstrap factory id exists.
-	// bindBootstrapSecrets copies them onto that id after create.
+	// bindBootstrapSecrets copies them onto that factory after it is created.
 	BootstrapSecrets map[string]string
+	// BootstrapFactory is the factory name that receives BootstrapSecrets.
+	// Empty uses the name declared in the boot definition at DefinitionPath.
+	// FACTORY_BOOTSTRAP_FACTORY sets it. The grant is copied once, onto the
+	// row created with that name, including an API apply from a staging directory.
+	BootstrapFactory string
 	// SpendCapCents is the worst-case cap in cents. When it is positive and
 	// SpendPrice is empty, Open refuses to start unless gateway rates parse
 	// for InferenceModel and its fallbacks and the worst case is within this cap.
@@ -228,6 +233,9 @@ type Server struct {
 	// bootstrapFactoryID received FACTORY_BOOTSTRAP_SECRET grants.
 	// A later factory does not.
 	bootstrapFactoryID string
+	// bootDefinitionName is the boot definition's factory name, read once.
+	bootDefinitionName string
+	bootDefinitionRead bool
 	// evidenceAttempt runs at the end of taskEnv. Tests return one transient
 	// error so taskEnvRetry provisions a single database.
 	evidenceAttempt func() error

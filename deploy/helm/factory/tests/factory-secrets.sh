@@ -57,3 +57,13 @@ if ! grep -q "not a valid Secret key" "$work"; then
   exit 1
 fi
 echo "slash key refused"
+
+"$helm" template factory "$chart" --namespace factory \
+  --set global.image.tag=test \
+  --set controlPlane.bootstrapFactory=m7 \
+  >"$work"
+if ! grep -q 'FACTORY_BOOTSTRAP_FACTORY' "$work" || ! grep -q 'value: "m7"' "$work"; then
+  echo "bootstrap factory name was not rendered" >&2
+  exit 1
+fi
+echo "bootstrap factory name ok"

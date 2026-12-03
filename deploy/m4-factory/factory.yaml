@@ -6,6 +6,10 @@
 schemaVersion: v1alpha1
 name: m4
 description: Label intake, Slack progress, and a reply that continues the work.
+repositories:
+  - codeForge: GITHUB
+    owner: polds
+    name: factory
 secrets:
   - GH_TOKEN
 agentDefaults:
