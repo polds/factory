@@ -63,7 +63,9 @@ func TestBootstrapSecretBindsAfterCreate(t *testing.T) {
 	if _, err := s.resolveFactorySecret(context.Background(), "fac_boot", "WIDGET_TOKEN"); err == nil {
 		t.Fatal("bootstrap secret resolved before create")
 	}
-	s.bindBootstrapSecrets("fac_boot", "boot", true, false)
+	if err := s.bindBootstrapSecrets(context.Background(), "fac_boot", "boot", true); err != nil {
+		t.Fatal(err)
+	}
 	got, err := s.resolveFactorySecret(context.Background(), "fac_boot", "WIDGET_TOKEN")
 	if err != nil || got != "boot-value" {
 		t.Fatalf("after create %q %v", got, err)
@@ -130,8 +132,12 @@ func TestBootstrapDoesNotCrossFactories(t *testing.T) {
 		BootstrapFactory: "boot",
 		BootstrapSecrets: map[string]string{"WIDGET_TOKEN": "boot-value"},
 	}}
-	s.bindBootstrapSecrets("fac_boot", "boot", true, false)
-	s.bindBootstrapSecrets("fac_other", "other", true, false)
+	if err := s.bindBootstrapSecrets(context.Background(), "fac_boot", "boot", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.bindBootstrapSecrets(context.Background(), "fac_other", "other", true); err != nil {
+		t.Fatal(err)
+	}
 	got, err := s.resolveFactorySecret(context.Background(), "fac_boot", "WIDGET_TOKEN")
 	if err != nil || got != "boot-value" {
 		t.Fatalf("bootstrap %q %v", got, err)
@@ -205,7 +211,9 @@ func TestBindBootstrapDoesNotRaceResolve(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 200; i++ {
-			s.bindBootstrapSecrets("fac_boot", "boot", true, false)
+			if err := s.bindBootstrapSecrets(context.Background(), "fac_boot", "boot", true); err != nil {
+				t.Errorf("bind %v", err)
+			}
 		}
 	}()
 	go func() {
@@ -288,6 +296,9 @@ func TestRoleFilesMintUsesStoredPolicy(t *testing.T) {
 	}
 	if _, err := env.raw.Exec(ctx, "DROP TABLE native_policies"); err != nil {
 		t.Fatal(err)
+	}
+	if _, perr := env.srv.mintPerms(ctx, run, ghclient.DefaultPermissions); perr == nil {
+		t.Fatal("policy read error returned permissions")
 	}
 	app.lookups = 0
 	_, err = env.srv.mintGitHubToken(ctx, run, boundAgent{})

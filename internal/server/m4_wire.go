@@ -352,7 +352,11 @@ func (s *Server) mintGitHubToken(ctx context.Context, run store.Run, bound bound
 	if err != nil {
 		return "", fmt.Errorf("server: github token: %w", err)
 	}
-	tok, err := s.installToken(ctx, id, repos, run, bound, s.mintPerms(ctx, run, ghclient.DefaultPermissions))
+	perms, err := s.mintPerms(ctx, run, ghclient.DefaultPermissions)
+	if err != nil {
+		return "", err
+	}
+	tok, err := s.installToken(ctx, id, repos, run, bound, perms)
 	if err != nil {
 		return "", fmt.Errorf("server: github token: %w", err)
 	}
@@ -382,12 +386,15 @@ func (s *Server) mintRepos(ctx context.Context, run store.Run) ([]string, error)
 	return s.tokenRepos(ctx, run), nil
 }
 
-func (s *Server) mintPerms(ctx context.Context, run store.Run, fallback func() map[string]string) func() map[string]string {
+func (s *Server) mintPerms(ctx context.Context, run store.Run, fallback func() map[string]string) (func() map[string]string, error) {
 	seat, err := s.roleFilesSeat(ctx, run)
-	if err == nil && seat {
-		return ghclient.ReadPermissions
+	if err != nil {
+		return nil, err
 	}
-	return fallback
+	if seat {
+		return ghclient.ReadPermissions, nil
+	}
+	return fallback, nil
 }
 
 func (s *Server) tokenRepos(ctx context.Context, run store.Run) []string {

@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/polds/factory/internal/api"
 	"github.com/polds/factory/internal/definition"
 	"github.com/polds/factory/internal/harness"
@@ -33,6 +35,9 @@ type loaded struct {
 }
 
 func (s *Server) applyBoot(ctx context.Context) error {
+	if err := s.restoreBootstrapGrant(ctx); err != nil {
+		return err
+	}
 	if s.apiBacked() {
 		if _, err := os.Stat(filepath.Join(s.cfg.DefinitionPath, "factory.yaml")); err != nil {
 			if os.IsNotExist(err) {
@@ -186,9 +191,7 @@ func (s *Server) syncFactoryScope(ctx context.Context, factoryID string, tree *d
 	if _, _, err := s.store.EnsureFactoryKey(ctx, factoryID); err != nil {
 		return err
 	}
-	fromBootPath := dir != "" && dir == s.cfg.DefinitionPath
-	s.bindBootstrapSecrets(factoryID, tree.Factory.Name, created, fromBootPath)
-	return nil
+	return s.bindBootstrapSecrets(ctx, factoryID, tree.Factory.Name, created)
 }
 
 // bootstrapName is the factory that receives FACTORY_BOOTSTRAP_SECRET_*.
@@ -227,18 +230,79 @@ func factoryDeclaredName(dir string) string {
 	return strings.TrimSpace(tree.Factory.Name)
 }
 
-// bindBootstrapSecrets copies FACTORY_BOOTSTRAP_SECRET_* onto the one factory
-// whose declared name is the bootstrap name. A create from the definition
-// path or from an API staging directory both qualify. An update does not,
-// except the boot-path apply on process start, which re-copies the grant
-// onto the factory that already has that name. A rename of another factory
-// onto the name does not receive it, including after the original factory
-// already holds the grant.
-func (s *Server) bindBootstrapSecrets(factoryID, declaredName string, created, fromBootPath bool) {
+// bindBootstrapSecrets copies FACTORY_BOOTSTRAP_SECRET_* onto the factory id
+// recorded at create. A restart reads that id and copies the grant back onto
+// it. A factory that later takes the name, by rename or by a new insert, does
+// not receive it. With no store, tests bind the named create in memory.
+func (s *Server) bindBootstrapSecrets(ctx context.Context, factoryID, declaredName string, created bool) error {
 	if factoryID == "" || len(s.cfg.BootstrapSecrets) == 0 {
-		return
+		return nil
 	}
-	if strings.TrimSpace(declaredName) != s.bootstrapName() || s.bootstrapName() == "" {
+	if s.db == nil {
+		s.bindBootstrapMemory(factoryID, declaredName, created)
+		return nil
+	}
+	stored, err := s.bootstrapGrantID(ctx)
+	if err != nil {
+		return err
+	}
+	if stored != "" {
+		if stored == factoryID {
+			s.copyBootstrap(stored)
+		}
+		return nil
+	}
+	if !created || strings.TrimSpace(declaredName) != s.bootstrapName() || s.bootstrapName() == "" {
+		return nil
+	}
+	claimed, err := s.claimBootstrapGrant(ctx, factoryID)
+	if err != nil {
+		return err
+	}
+	if claimed {
+		s.copyBootstrap(factoryID)
+	}
+	return nil
+}
+
+func (s *Server) restoreBootstrapGrant(ctx context.Context) error {
+	if s.db == nil || len(s.cfg.BootstrapSecrets) == 0 {
+		return nil
+	}
+	id, err := s.bootstrapGrantID(ctx)
+	if err != nil || id == "" {
+		return err
+	}
+	s.copyBootstrap(id)
+	return nil
+}
+
+func (s *Server) bootstrapGrantID(ctx context.Context) (string, error) {
+	var id string
+	err := s.db.QueryRow(ctx, `SELECT id FROM factories WHERE bootstrap_grant`).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (s *Server) claimBootstrapGrant(ctx context.Context, factoryID string) (bool, error) {
+	tag, err := s.db.Exec(ctx, `
+		UPDATE factories
+		SET bootstrap_grant = true
+		WHERE id = $1
+		  AND NOT EXISTS (SELECT 1 FROM factories WHERE bootstrap_grant)`, factoryID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+func (s *Server) bindBootstrapMemory(factoryID, declaredName string, created bool) {
+	if !created || strings.TrimSpace(declaredName) != s.bootstrapName() || s.bootstrapName() == "" {
 		return
 	}
 	s.mu.Lock()
@@ -246,10 +310,18 @@ func (s *Server) bindBootstrapSecrets(factoryID, declaredName string, created, f
 	if s.bootstrapFactoryID != "" && s.bootstrapFactoryID != factoryID {
 		return
 	}
-	if !created && s.bootstrapFactoryID == "" && !fromBootPath {
-		return
-	}
 	s.bootstrapFactoryID = factoryID
+	s.copyBootstrapLocked(factoryID)
+}
+
+func (s *Server) copyBootstrap(factoryID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bootstrapFactoryID = factoryID
+	s.copyBootstrapLocked(factoryID)
+}
+
+func (s *Server) copyBootstrapLocked(factoryID string) {
 	next := map[string]map[string]string{}
 	for id, grants := range s.cfg.FactorySecrets {
 		copied := make(map[string]string, len(grants))

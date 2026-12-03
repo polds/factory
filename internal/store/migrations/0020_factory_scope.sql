@@ -44,6 +44,15 @@ CREATE TABLE IF NOT EXISTS factory_api_keys (
 ALTER TABLE invocations
 ADD COLUMN IF NOT EXISTS frozen_json jsonb NOT NULL DEFAULT '{}'::jsonb;
 
+-- The bootstrap grant belongs to the factory id that received it at create.
+-- A later row that takes the name does not.
+ALTER TABLE factories
+ADD COLUMN IF NOT EXISTS bootstrap_grant boolean NOT NULL DEFAULT false;
+
+CREATE UNIQUE INDEX IF NOT EXISTS factories_bootstrap_grant_once
+    ON factories (bootstrap_grant)
+    WHERE bootstrap_grant;
+
 -- Ledger rows only. A name that does not match is left in place, including
 -- a current evidence database and any other role.
 DELETE FROM disposable_databases

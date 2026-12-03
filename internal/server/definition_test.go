@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"testing"
 )
 
@@ -63,6 +65,80 @@ func TestRenamedFactoryDoesNotReceiveBootstrap(t *testing.T) {
 	}
 }
 
+func TestRestartKeepsGrantOnOriginalFactory(t *testing.T) {
+	e := boot(t, bootOpts{configure: appMode(t)})
+	ctx := context.Background()
+	a, err := e.srv.store.GetFactory(ctx, "m2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := e.srv.cfg.BootstrapSecrets["GH_TOKEN"]
+	b := publishNamed(t, e, "other")
+	if _, err := e.raw.Exec(ctx, `UPDATE factories SET name = 'm2-retired' WHERE id = $1`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.raw.Exec(ctx, `UPDATE factories SET name = 'm2' WHERE id = $1`, b); err != nil {
+		t.Fatal(err)
+	}
+	restartFromEnv(t, e)
+	if ghToken(t, e, b) == want {
+		t.Fatalf("factory %s resolved the bootstrap grant after restart", b)
+	}
+	if ghToken(t, e, a.ID) != want {
+		t.Fatal("original factory lost the bootstrap grant after restart")
+	}
+}
+
+func TestRestartDoesNotGrantANewFactory(t *testing.T) {
+	e := boot(t, bootOpts{configure: appMode(t)})
+	ctx := context.Background()
+	a, err := e.srv.store.GetFactory(ctx, "m2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := e.srv.cfg.BootstrapSecrets["GH_TOKEN"]
+	if _, err := e.raw.Exec(ctx, `UPDATE factories SET name = 'm2-retired' WHERE id = $1`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	restartFromEnv(t, e)
+	c, err := e.srv.store.GetFactory(ctx, "m2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ID == a.ID {
+		t.Fatal("restart reused the renamed factory")
+	}
+	if ghToken(t, e, c.ID) == want {
+		t.Fatalf("new factory %s resolved the bootstrap grant", c.ID)
+	}
+	if ghToken(t, e, a.ID) != want {
+		t.Fatal("original factory lost the bootstrap grant after restart")
+	}
+}
+
+func TestStagingRestartKeepsGrant(t *testing.T) {
+	mode := appMode(t)
+	e := boot(t, bootOpts{configure: func(cfg *Config) {
+		mode(cfg)
+		cfg.BootstrapFactory = "boot"
+		cfg.BootstrapSecrets = map[string]string{"GH_TOKEN": bootstrapToken}
+	}})
+	ctx := context.Background()
+	a := publishNamed(t, e, "boot")
+	restartFromEnv(t, e)
+	again := publishNamed(t, e, "boot")
+	if again != a || ghToken(t, e, a) != bootstrapToken {
+		t.Fatalf("after restart id %s grant %s", again, ghToken(t, e, a))
+	}
+	if _, err := e.raw.Exec(ctx, `UPDATE factories SET name = 'boot-retired' WHERE id = $1`, a); err != nil {
+		t.Fatal(err)
+	}
+	b := publishNamed(t, e, "boot")
+	if ghToken(t, e, b) == bootstrapToken || ghToken(t, e, a) != bootstrapToken {
+		t.Fatalf("renamed-away create leaked or dropped the grant")
+	}
+}
+
 func TestPathBootstrapStillBinds(t *testing.T) {
 	env := boot(t, bootOpts{})
 	ctx := context.Background()
@@ -81,6 +157,36 @@ func TestPathBootstrapStillBinds(t *testing.T) {
 }
 
 const bootstrapToken = "staged-token"
+
+func appMode(t *testing.T) func(*Config) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(cfg *Config) {
+		cfg.GitHubTokenMode = "app"
+		cfg.GitHubAppID = 1
+		cfg.GitHubAppKey = key
+	}
+}
+
+func restartFromEnv(t *testing.T, e *env) {
+	t.Helper()
+	e.stop(t)
+	e.srv.cfg.FactorySecrets = nil
+	e.srv.bootstrapFactoryID = ""
+	e.start(t)
+}
+
+func ghToken(t *testing.T, e *env, id string) string {
+	t.Helper()
+	value, err := e.srv.resolveFactorySecret(context.Background(), id, "GH_TOKEN")
+	if err != nil {
+		return ""
+	}
+	return value
+}
 
 func bootBootstrap(t *testing.T) *env {
 	t.Helper()
