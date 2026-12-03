@@ -1,0 +1,11 @@
+# One token per line. Blank lines and # comments are ignored.
+# Match is a case-insensitive substring. A hyphenated token also matches
+# each of its segments, so "Oskar" hits oskar-lindgren (docs/16:458).
+dreaming
+northstar
+nils-aaberg
+beatriz-salgado
+viktor-halas
+oskar-lindgren
+tobias-lindqvist
+dreamd
