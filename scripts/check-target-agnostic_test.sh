@@ -23,6 +23,7 @@ fail() {
 new_tree() {
   cleanup
   tmpdir="$(mktemp -d)"
+  mkdir -p "${tmpdir}/internal" "${tmpdir}/cmd"
 }
 
 write_file() {
@@ -133,6 +134,66 @@ run_check "${tmpdir}"
 expect_exit 1 "sql outside migrations is scanned"
 expect_exact "internal/store/note.sql:1" "sql outside migrations is scanned"
 printf 'ok %s\n' "sql outside migrations is scanned"
+
+new_tree
+mkdir -p "${tmpdir}/internal/pkg"
+printf 'northstar\0\n' >"${tmpdir}/internal/pkg/blob.bin"
+run_check "${tmpdir}"
+expect_exit 1 "binary file is scanned"
+expect_exact "internal/pkg/blob.bin:1" "binary file is scanned"
+printf 'ok %s\n' "binary file is scanned"
+
+new_tree
+run_check "${tmpdir}"
+expect_exit 0 "empty roots present"
+expect_empty "empty roots present"
+printf 'ok %s\n' "empty roots present"
+
+expect_missing_root() {
+  local label="$1"
+  local which="$2"
+  local err rc
+  cleanup
+  tmpdir="$(mktemp -d)"
+  case "${which}" in
+    none) ;;
+    internal)
+      mkdir -p "${tmpdir}/internal"
+      ;;
+    cmd)
+      mkdir -p "${tmpdir}/cmd"
+      ;;
+    *)
+      fail "bad missing-root case ${which}"
+      ;;
+  esac
+  err="$(mktemp)"
+  set +e
+  "${check}" "${tmpdir}" >/dev/null 2>"${err}"
+  rc=$?
+  set -e
+  if [[ "${rc}" -ne 2 ]]; then
+    fail "${label}: exit ${rc}, want 2, stderr=$(cat "${err}")"
+  fi
+  case "${which}" in
+    none)
+      grep -q -F "${tmpdir}/internal" "${err}" || fail "${label}: stderr=$(cat "${err}")"
+      grep -q -F "${tmpdir}/cmd" "${err}" || fail "${label}: stderr=$(cat "${err}")"
+      ;;
+    internal)
+      grep -q -F "${tmpdir}/cmd" "${err}" || fail "${label}: stderr=$(cat "${err}")"
+      ;;
+    cmd)
+      grep -q -F "${tmpdir}/internal" "${err}" || fail "${label}: stderr=$(cat "${err}")"
+      ;;
+  esac
+  rm -f "${err}"
+  printf 'ok %s\n' "${label}"
+}
+
+expect_missing_root "neither scan root" none
+expect_missing_root "only internal" internal
+expect_missing_root "only cmd" cmd
 
 run_check "${repo}"
 expect_exit 0 "real tree"

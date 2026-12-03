@@ -50,15 +50,17 @@ if [[ "${#needles[@]}" -eq 0 ]]; then
   exit 1
 fi
 
-search_roots=()
-if [[ -d "${root}/internal" ]]; then
-  search_roots+=("${root}/internal")
-fi
-if [[ -d "${root}/cmd" ]]; then
-  search_roots+=("${root}/cmd")
-fi
-if [[ "${#search_roots[@]}" -eq 0 ]]; then
-  exit 0
+# Both roots are required. A missing directory is a broken tree, not an
+# empty scan: docs/16 scans every non-test file under internal/ and cmd/.
+missing=0
+for scan_root in internal cmd; do
+  if [[ ! -d "${root}/${scan_root}" ]]; then
+    printf 'missing scan root: %s\n' "${root}/${scan_root}" >&2
+    missing=1
+  fi
+done
+if [[ "${missing}" -ne 0 ]]; then
+  exit 2
 fi
 
 needle_file="$(mktemp)"
@@ -70,7 +72,7 @@ printf '%s\n' "${needles[@]}" >"${needle_file}"
 
 # -prune is an action, so testdata directories are not walked. find's
 # default AND/OR precedence is the same as the grouped form.
-find "${search_roots[@]}" \
+find "${root}/internal" "${root}/cmd" \
   -type d -name testdata -prune -o \
   -type f \
   ! -name '*_test.go' \
@@ -82,7 +84,9 @@ status=0
 while IFS= read -r -d '' file; do
   rel="${file#"${root}/"}"
   rc=0
-  grep -n -h -I -i -F -f "${needle_file}" -- "${file}" >"${hit_file}" || rc=$?
+  # -a matches a file that contains a NUL. -I would skip it, and without
+  # -a GNU grep reports "binary file matches" and leaves no path:line.
+  grep -a -n -h -i -F -f "${needle_file}" -- "${file}" >"${hit_file}" || rc=$?
   if [[ "${rc}" -eq 0 ]]; then
     while IFS= read -r match || [[ -n "${match}" ]]; do
       [[ -z "${match}" ]] && continue

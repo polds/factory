@@ -276,6 +276,8 @@ jobs:
         run: ./spike/m5/run_test.sh
       - name: Dreaming offline preflight
         run: MODE=offline ./spike/dreaming/run_test.sh
+      - name: Target-agnostic denylist unit test
+        run: scripts/check-target-agnostic_test.sh
 
   yaml:
     name: yaml
