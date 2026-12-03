@@ -5,11 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/polds/factory/internal/api"
 )
 
 func TestUnsetAndMalformedInputsFail(t *testing.T) {
 	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", "")
-	t.Setenv("ROLE_REPO", "")
+	t.Setenv("ROLE_REPO", "example/widget")
 	if _, err := activeRepo(); err == nil || !strings.Contains(err.Error(), "missing FACTORY_PUBLISH_DRAFT_REPO") {
 		t.Fatal(err)
 	}
@@ -17,9 +19,20 @@ func TestUnsetAndMalformedInputsFail(t *testing.T) {
 	if _, err := activeRepo(); err == nil || !strings.Contains(err.Error(), "malformed FACTORY_PUBLISH_DRAFT_REPO") {
 		t.Fatal(err)
 	}
-	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo)
-	t.Setenv("ROLE_REPO", "one")
-	if _, err := roleRepo(); err == nil || !strings.Contains(err.Error(), "malformed ROLE_REPO") {
+	t.Setenv("FACTORY_ROLE_SOURCE_REPO", "")
+	if _, err := roleRepo(); err == nil || !strings.Contains(err.Error(), "missing FACTORY_ROLE_SOURCE_REPO") {
+		t.Fatal(err)
+	}
+	t.Setenv("FACTORY_ROLE_SOURCE_REPO", "one")
+	if _, err := roleRepo(); err == nil || !strings.Contains(err.Error(), "malformed FACTORY_ROLE_SOURCE_REPO") {
+		t.Fatal(err)
+	}
+	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "")
+	if _, err := configuredPackage(); err == nil || !strings.Contains(err.Error(), "missing FACTORY_EVIDENCE_PACKAGE") {
+		t.Fatal(err)
+	}
+	t.Setenv("FACTORY_EVIDENCE_MUTATION", "")
+	if _, err := configuredMutation(); err == nil || !strings.Contains(err.Error(), "missing FACTORY_EVIDENCE_MUTATION") {
 		t.Fatal(err)
 	}
 
@@ -116,6 +129,52 @@ func TestRoleBlobsOneShape(t *testing.T) {
 	empty := World{RoleSource: "role", WantRoleSource: "role", CheckoutHead: left.Commit, Pin: left.Commit, BlobWant: map[string]string{}}
 	if row := checkP5(empty); row.Pass || !strings.Contains(row.Detail, "role_blobs count") {
 		t.Fatalf("empty map passed: %+v", row)
+	}
+}
+
+func TestEmptyPrefixFailsP14(t *testing.T) {
+	world := World{
+		AuthFormOK: true, LsRemoteOK: true, PullsStatus: 200,
+		RemoteRefs: []string{"refs/heads/" + RefPrefix + "deadbeef"},
+		PullHeads:  []string{RefPrefix + "closed"},
+	}
+	row := checkP14(world)
+	if row.Pass || strings.Contains(row.Detail, RefPrefix) || row.Detail != "ref prefix is unset" {
+		t.Fatalf("empty prefix %+v", row)
+	}
+}
+
+func TestPrimaryNameRequired(t *testing.T) {
+	fac := []api.Factory{{ID: "fac_a", Name: "first"}, {ID: "fac_b", Name: "second"}}
+	t.Setenv("FACTORY_PRIMARY_NAME", "")
+	if _, err := chooseFactory(fac); err == nil || !strings.Contains(err.Error(), "missing FACTORY_PRIMARY_NAME") {
+		t.Fatal(err)
+	}
+	t.Setenv("FACTORY_PRIMARY_NAME", "second")
+	got, err := chooseFactory(fac)
+	if err != nil || got.ID != "fac_b" {
+		t.Fatalf("chose %+v %v", got, err)
+	}
+	t.Setenv("FACTORY_PRIMARY_NAME", "missing")
+	if _, err := chooseFactory(fac); err == nil || !strings.Contains(err.Error(), "missing factory") {
+		t.Fatal(err)
+	}
+}
+
+func TestEvidencePackageRequired(t *testing.T) {
+	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "")
+	t.Setenv("FACTORY_EVIDENCE_MUTATION", "oracle/tenant_test.go")
+	if _, err := configuredPackage(); err == nil || !strings.Contains(err.Error(), "missing FACTORY_EVIDENCE_PACKAGE") {
+		t.Fatal(err)
+	}
+	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "oracle")
+	t.Setenv("FACTORY_EVIDENCE_MUTATION", "")
+	if _, err := configuredMutation(); err == nil || !strings.Contains(err.Error(), "missing FACTORY_EVIDENCE_MUTATION") {
+		t.Fatal(err)
+	}
+	got, err := configuredMutation()
+	if err == nil {
+		t.Fatalf("derived mutation %q", got)
 	}
 }
 

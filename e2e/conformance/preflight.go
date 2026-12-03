@@ -431,7 +431,7 @@ func checkP14(w World) Row {
 	}
 	prefix := w.RefPrefix
 	if prefix == "" {
-		prefix = RefPrefix
+		return Row{Check: checkPrior, Detail: "ref prefix is unset"}
 	}
 	for _, ref := range w.RemoteRefs {
 		if strings.HasPrefix(ref, "refs/heads/"+prefix) || strings.HasPrefix(ref, prefix) {

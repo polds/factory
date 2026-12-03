@@ -1,7 +1,6 @@
 package conformance
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -141,9 +140,16 @@ func TestProductionIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// docs/16:333 asks for 403 or 404. Ingest returns 401 for a run token that
+	// does not match the run. #251 tracks the status. The body is uniform.
 	status, body := isoHTTP(t, pair.base, runToken, http.MethodPost, "/api/v1/agent/runs/"+dreamRun.ID+"/events:ingest", "{}\n", map[string]string{"X-Factory-Event-Index": "0"})
-	if status != http.StatusUnauthorized && status != http.StatusForbidden && status != http.StatusNotFound {
+	if status != http.StatusUnauthorized {
 		t.Fatalf("run token on the other factory: %d %s", status, body)
+	}
+	missingStatus, missingBody := isoHTTP(t, pair.base, runToken, http.MethodPost, "/api/v1/agent/runs/run_missing/events:ingest", "{}\n", map[string]string{"X-Factory-Event-Index": "0"})
+	garbageStatus, garbageBody := isoHTTP(t, pair.base, "not-a-run-token", http.MethodPost, "/api/v1/agent/runs/"+dreamRun.ID+"/events:ingest", "{}\n", map[string]string{"X-Factory-Event-Index": "0"})
+	if missingStatus != http.StatusUnauthorized || garbageStatus != http.StatusUnauthorized || missingBody != body || garbageBody != body {
+		t.Fatalf("ingest oracle status %d/%d bodies %q %q %q", missingStatus, garbageStatus, body, missingBody, garbageBody)
 	}
 	for _, leaked := range []string{"dreaming#454", "factory/dreaming-454-", "dream-only", "dream-value"} {
 		if strings.Contains(body, leaked) {
@@ -248,28 +254,7 @@ func openPair(t *testing.T, ctx context.Context, primary, second string, opts *p
 	if opts == nil {
 		opts = &pairOpts{}
 	}
-	base := os.Getenv("FACTORY_TEST_DATABASE_URL")
-	var entropy [8]byte
-	if _, err := rand.Read(entropy[:]); err != nil {
-		t.Fatal(err)
-	}
-	schema := "iso_" + hex.EncodeToString(entropy[:])
-	admin, err := pgx.Connect(ctx, base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize()); err != nil {
-		_ = admin.Close(ctx)
-		t.Fatal(err)
-	}
-	dsn, err := withSearch(base, schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_, _ = admin.Exec(context.Background(), "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
-		_ = admin.Close(context.Background())
-	})
+	dsn := privateDatabase(t, ctx)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -309,32 +294,12 @@ func openPair(t *testing.T, ctx context.Context, primary, second string, opts *p
 	t.Cleanup(func() { _ = srv.Close() })
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	files, err := definitionPushFiles(second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := json.Marshal(api.DefinitionPushRequest{Generation: 1, Files: files})
-	if err != nil {
-		t.Fatal(err)
-	}
 	loaded, _, err := loadFactoryPins(second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/factory/"+url.PathEscape(loaded.Name)+"/definition", bytes.NewReader(body))
-	if err != nil {
+	if err := putDefinitionDir(ctx, ts.URL, "iso-admin", loaded.Name, second); err != nil {
 		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer iso-admin")
-	req.Header.Set("Content-Type", "application/json")
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := io.ReadAll(res.Body)
-	_ = res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("second definition %d %s", res.StatusCode, raw)
 	}
 	st, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -392,6 +357,37 @@ agentDefaults:
 
 func agentMD(secret string) string {
 	return "---\ndescription: iso\nagentType: IMPLEMENT\nmodel: bound-model\npool: standard\nsecrets: [" + secret + "]\n---\n\nDo the stage.\n"
+}
+
+func privateDatabase(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	base := os.Getenv("FACTORY_TEST_DATABASE_URL")
+	var entropy [8]byte
+	if _, err := rand.Read(entropy[:]); err != nil {
+		t.Fatal(err)
+	}
+	name := "iso_" + hex.EncodeToString(entropy[:])
+	admin, err := pgx.Connect(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
+		_ = admin.Close(ctx)
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), "DROP DATABASE "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)")
+		_ = admin.Close(context.Background())
+	})
+	parsed, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.Path = "/" + name
+	query := parsed.Query()
+	query.Del("search_path")
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
 }
 
 func mustPrice(t *testing.T) []byte {

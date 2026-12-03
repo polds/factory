@@ -135,21 +135,17 @@ func bootAndRunChain(ctx context.Context) error {
 	if _, err := activeRepo(); err != nil {
 		return err
 	}
-	if left.Budget == nil || left.Budget.CeilingCents < 1 {
-		return errors.New("primary budget.ceilingCents is required")
-	}
-	if err := os.Setenv("FACTORY_PRIMARY_NAME", left.Name); err != nil {
+	if _, err := configuredPackage(); err != nil {
 		return err
 	}
-	if strings.TrimSpace(os.Getenv("FACTORY_EVIDENCE_PACKAGE")) == "" {
-		if err := os.Setenv("FACTORY_EVIDENCE_PACKAGE", strings.TrimPrefix(left.Evidence.Package, "./")); err != nil {
-			return err
-		}
+	if _, err := configuredMutation(); err != nil {
+		return err
 	}
-	if strings.TrimSpace(os.Getenv("FACTORY_EVIDENCE_MUTATION")) == "" {
-		if err := os.Setenv("FACTORY_EVIDENCE_MUTATION", left.Evidence.Mutation); err != nil {
-			return err
-		}
+	if strings.TrimSpace(os.Getenv("FACTORY_PRIMARY_NAME")) == "" {
+		return errors.New("missing FACTORY_PRIMARY_NAME")
+	}
+	if left.Budget == nil || left.Budget.CeilingCents < 1 {
+		return errors.New("primary budget.ceilingCents is required")
 	}
 	def, err := stageDefinition(primary)
 	if err != nil {
@@ -180,7 +176,7 @@ func bootAndRunChain(ctx context.Context) error {
 		WorkerPool: "standard", WorkerPlatform: "linux",
 		WorkerMaxConcurrent: 2, ScheduleGate: make(chan struct{}), Console: "off",
 		GitHubAppID: appID, GitHubAppKey: key, GitHubTokenMode: "app",
-		GitHubAPIBase:    strings.TrimSpace(os.Getenv("FACTORY_GITHUB_API_BASE")),
+		GitHubAPIBase:    liveGitHubBase(chainOnly),
 		DefinitionSource: "api",
 		S3: artifacts.S3{
 			Endpoint:  strings.TrimSpace(os.Getenv("FACTORY_S3_ENDPOINT")),
@@ -450,9 +446,17 @@ func runOskarHarness(ctx context.Context, in ChainInput, runID, token, work stri
 		return err
 	}
 	defer func() { _ = os.RemoveAll(rt) }()
-	pkg := "./" + configuredPackage()
+	pkgName, err := configuredPackage()
+	if err != nil {
+		return err
+	}
+	mutation, err := configuredMutation()
+	if err != nil {
+		return err
+	}
+	pkg := "./" + pkgName
 	raw, err := json.Marshal(harness.TaskFile{
-		Prompt: "review", EvidencePackage: pkg, MutationPath: configuredMutation(),
+		Prompt: "review", EvidencePackage: pkg, MutationPath: mutation,
 	})
 	if err != nil {
 		return err
@@ -487,12 +491,27 @@ func runOskarHarness(ctx context.Context, in ChainInput, runID, token, work stri
 	return nil
 }
 
+func liveGitHubBase(chainOnly bool) string {
+	if chainOnly {
+		return "http://127.0.0.1:1"
+	}
+	return strings.TrimSpace(os.Getenv("FACTORY_GITHUB_API_BASE"))
+}
+
 func viktorGoal() (string, error) {
 	goal, err := LoadGoal()
 	if err != nil {
 		return "", err
 	}
-	return goal + "\n\nThe test file path is " + configuredMutation() + ".\nThe package directory is " + configuredPackage() + ".\n", nil
+	mutation, err := configuredMutation()
+	if err != nil {
+		return "", err
+	}
+	pkg, err := configuredPackage()
+	if err != nil {
+		return "", err
+	}
+	return goal + "\n\nThe test file path is " + mutation + ".\nThe package directory is " + pkg + ".\n", nil
 }
 
 func scrubDriverSecrets() {

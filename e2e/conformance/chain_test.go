@@ -620,8 +620,12 @@ func rehearseSkip(t *testing.T) {
 func setPublishEnv(t *testing.T, pin string) {
 	t.Helper()
 	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo)
+	t.Setenv("FACTORY_ROLE_SOURCE_REPO", DreamingRepo)
 	t.Setenv("FACTORY_REF_PREFIX", RefPrefix)
 	t.Setenv("FACTORY_ISSUE_KEY", "dreaming#454")
+	t.Setenv("FACTORY_PRIMARY_NAME", "pipe")
+	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "oracle")
+	t.Setenv("FACTORY_EVIDENCE_MUTATION", "oracle/tenant_test.go")
 	if pin != "" {
 		t.Setenv("DREAMING_PIN", pin)
 	}
@@ -710,8 +714,11 @@ func secondDispatch(t *testing.T, ctx context.Context, role, pin string, git *ch
 	t.Setenv("ROLE_BLOBS", string(rawBlobs))
 	t.Setenv("DREAMING_PIN", pin)
 	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo)
+	t.Setenv("FACTORY_ROLE_SOURCE_REPO", DreamingRepo)
 	t.Setenv("FACTORY_REF_PREFIX", RefPrefix)
 	t.Setenv("FACTORY_ISSUE_KEY", "dreaming#454")
+	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "oracle")
+	t.Setenv("FACTORY_EVIDENCE_MUTATION", "oracle/tenant_test.go")
 	t.Setenv("CONFIRM", ConfirmValue)
 	t.Setenv("FACTORY_SHA", shas[2])
 	t.Setenv("FACTORY_GIT_DIR", repo)
@@ -897,8 +904,10 @@ func TestGatherPassesAndRunsChain(t *testing.T) {
 	t.Setenv("ROLE_BLOBS", string(rawBlobs))
 	t.Setenv("DREAMING_PIN", pin)
 	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo)
+	t.Setenv("FACTORY_ROLE_SOURCE_REPO", DreamingRepo)
 	t.Setenv("FACTORY_REF_PREFIX", RefPrefix)
 	t.Setenv("FACTORY_ISSUE_KEY", "dreaming#454")
+	t.Setenv("FACTORY_PRIMARY_NAME", "pipe")
 	t.Setenv("CONFIRM", ConfirmValue)
 	t.Setenv("FACTORY_SHA", shas[2])
 	t.Setenv("FACTORY_GIT_DIR", repo)
@@ -917,6 +926,8 @@ func TestGatherPassesAndRunsChain(t *testing.T) {
 	t.Setenv("DREAMING_PIN", pin)
 	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "tenantpkg")
 	t.Setenv("FACTORY_EVIDENCE_MUTATION", "tenantpkg/tenant_test.go")
+	t.Setenv("FACTORY_PRIMARY_NAME", "pipe")
+	t.Setenv("FACTORY_ROLE_SOURCE_REPO", DreamingRepo)
 	primary, second := writeLivePair(t)
 	t.Setenv("FACTORY_DEFINITION", primary)
 	t.Setenv("FACTORY_SECOND_DEFINITION", second)
@@ -985,6 +996,8 @@ func TestP7MutationPathRequired(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("FACTORY_ROLE_SOURCE", dir)
+	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "oracle")
+	t.Setenv("FACTORY_EVIDENCE_MUTATION", "oracle/tenant_test.go")
 	var world World
 	if err := fillRole(&world); err != nil {
 		t.Fatal(err)
@@ -1044,6 +1057,8 @@ func TestP7PinFixture(t *testing.T) {
 		t.Fatal("pin fixture already contains Viktor's file")
 	}
 	t.Setenv("FACTORY_ROLE_SOURCE", dir)
+	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "oracle")
+	t.Setenv("FACTORY_EVIDENCE_MUTATION", "oracle/tenant_test.go")
 	var world World
 	if err := fillRole(&world); err != nil {
 		t.Fatal(err)

@@ -55,9 +55,17 @@ func writeChainArtifact(ctx context.Context, dir, work, head, pin, dsn, evidence
 		return err
 	}
 	evidenceErr := evidenceRan(ctx, dsn, evidenceRun)
+	pkg, err := configuredPackage()
+	if err != nil {
+		return err
+	}
+	mutation, err := configuredMutation()
+	if err != nil {
+		return err
+	}
 	manifest := ChainManifest{
 		Pin: pin, Head: head, Parent: parent, BundleSHA256: hex.EncodeToString(sum[:]),
-		Package: configuredPackage(), MutationPath: configuredMutation(),
+		Package: pkg, MutationPath: mutation,
 		SpendCents: spentCents(ctx, dsn, invocationID), CeilingCents: CeilingCents,
 		EvidenceRun: evidenceErr == nil,
 	}
@@ -182,7 +190,11 @@ func deriveBundle(bundlePath string) (head, parent string, paths []string, err e
 // pathAllowed is the publish allowlist. It is the evidence package from the
 // workflow, not the package named in the manifest.
 func pathAllowed(rel string) bool {
-	pkg := path.Clean(configuredPackage())
+	raw, err := configuredPackage()
+	if err != nil {
+		return false
+	}
+	pkg := path.Clean(raw)
 	if pkg == "." || pkg == ".." || strings.HasPrefix(pkg, "../") || path.IsAbs(pkg) {
 		return false
 	}

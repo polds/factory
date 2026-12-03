@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -137,6 +138,19 @@ func RunChain(ctx context.Context, in ChainInput) (ChainResult, error) {
 	}, nil
 }
 
+func chooseFactory(fac []api.Factory) (api.Factory, error) {
+	name := strings.TrimSpace(os.Getenv("FACTORY_PRIMARY_NAME"))
+	if name == "" {
+		return api.Factory{}, errors.New("missing FACTORY_PRIMARY_NAME")
+	}
+	for _, factory := range fac {
+		if factory.Name == name {
+			return factory, nil
+		}
+	}
+	return api.Factory{}, fmt.Errorf("missing factory %s", name)
+}
+
 func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 	if in.Ceiling <= 0 {
 		in.Ceiling = CeilingCents
@@ -148,29 +162,27 @@ func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 	if err != nil {
 		return openedSeat{}, err
 	}
-	if err := os.Setenv(harness.EnvEvidenceMutation, configuredMutation()); err != nil {
+	mutation, err := configuredMutation()
+	if err != nil {
 		return openedSeat{}, err
 	}
-	if err := os.Setenv(harness.EnvEvidencePackage, configuredPackage()); err != nil {
+	pkg, err := configuredPackage()
+	if err != nil {
+		return openedSeat{}, err
+	}
+	if err := os.Setenv(harness.EnvEvidenceMutation, mutation); err != nil {
+		return openedSeat{}, err
+	}
+	if err := os.Setenv(harness.EnvEvidencePackage, pkg); err != nil {
 		return openedSeat{}, err
 	}
 	fac, err := in.Server.ListFactories(ctx)
 	if err != nil || len(fac) == 0 {
 		return openedSeat{}, fmt.Errorf("factories: %w", err)
 	}
-	chosen := fac[0]
-	if name := strings.TrimSpace(os.Getenv("FACTORY_PRIMARY_NAME")); name != "" {
-		found := false
-		for _, factory := range fac {
-			if factory.Name == name {
-				chosen = factory
-				found = true
-				break
-			}
-		}
-		if !found {
-			return openedSeat{}, fmt.Errorf("missing factory %s", name)
-		}
+	chosen, err := chooseFactory(fac)
+	if err != nil {
+		return openedSeat{}, err
 	}
 	factoryUID := chosen.Name
 	if factoryUID == "" {
@@ -210,7 +222,10 @@ func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 		return openedSeat{}, err
 	}
 	tree := in.Tree
-	req := apiTree(tree, agents[0].ID, item.ID, in.Ceiling)
+	req, err := apiTree(tree, agents[0].ID, item.ID, in.Ceiling)
+	if err != nil {
+		return openedSeat{}, err
+	}
 	opened, err := in.Server.OpenNativeTree(ctx, factoryUID, inv.Row.ID, req)
 	if err != nil {
 		return openedSeat{}, fmt.Errorf("open tree: %w", err)
@@ -350,7 +365,7 @@ func authorizeInvocation(ctx context.Context, in ChainInput, factoryUID, invocat
 	return nil
 }
 
-func apiTree(tree definition.NativeTree, agentID, itemID string, ceiling int64) api.NativeTreeRequest {
+func apiTree(tree definition.NativeTree, agentID, itemID string, ceiling int64) (api.NativeTreeRequest, error) {
 	personas := make([]api.NativePersona, len(tree.Personas))
 	for i, persona := range tree.Personas {
 		files := make([]api.NativeRoleFile, len(persona.Files))
@@ -365,6 +380,14 @@ func apiTree(tree definition.NativeTree, agentID, itemID string, ceiling int64) 
 			Role: persona.Role, SourceReportsTo: persona.SourceReportsTo, Files: files,
 		}
 	}
+	pkg, err := configuredPackage()
+	if err != nil {
+		return api.NativeTreeRequest{}, err
+	}
+	mutation, err := configuredMutation()
+	if err != nil {
+		return api.NativeTreeRequest{}, err
+	}
 	return api.NativeTreeRequest{
 		Personas: personas, MaxDepth: tree.MaxDepth, AbsoluteMaxDepth: tree.AbsoluteMaxDepth,
 		AllowAncestorShortcut: tree.AllowAncestorShortcut, Delegation: tree.Delegation,
@@ -374,10 +397,10 @@ func apiTree(tree definition.NativeTree, agentID, itemID string, ceiling int64) 
 		SourceCommit: tree.SourceCommit, RosterSHA256: tree.RosterSHA256,
 		RosterGitBlob: tree.RosterGitBlob, BundleMode: tree.BundleMode,
 		Evidence: &api.NativeEvidenceRequest{
-			Package:  configuredPackage(),
-			Mutation: configuredMutation(),
+			Package:  pkg,
+			Mutation: mutation,
 		},
-	}
+	}, nil
 }
 
 func runSeat(ctx context.Context, in ChainInput, runID, token string, turns int) int {

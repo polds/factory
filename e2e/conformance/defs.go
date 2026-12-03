@@ -34,16 +34,20 @@ func ReadDefs(primary, second string) error {
 	}
 	rows := [][2]string{
 		{"PRIMARY_REPO", repoID(left)},
+		{"PRIMARY_ROLE_REPO", roleSourceRepo(left)},
 		{"PRIMARY_REF_PREFIX", left.Publish.RefPrefix},
 		{"PRIMARY_PIN", leftPins.Commit},
 		{"PRIMARY_ISSUE_KEY", left.Publish.IssueKey},
 		{"SECOND_REPO", repoID(right)},
+		{"SECOND_ROLE_REPO", roleSourceRepo(right)},
 		{"SECOND_REF_PREFIX", right.Publish.RefPrefix},
 		{"SECOND_PIN", rightPins.Commit},
 		{"SECOND_ISSUE_KEY", right.Publish.IssueKey},
 		{"FACTORY_PUBLISH_DRAFT_REPO", repoID(left)},
+		{"FACTORY_ROLE_SOURCE_REPO", roleSourceRepo(left)},
 		{"FACTORY_REF_PREFIX", left.Publish.RefPrefix},
 		{"FACTORY_ISSUE_KEY", left.Publish.IssueKey},
+		{"FACTORY_PRIMARY_NAME", left.Name},
 		{"ROLE_PIN", leftPins.Commit},
 		{"FACTORY_EVIDENCE_PACKAGE", strings.TrimPrefix(left.Evidence.Package, "./")},
 		{"FACTORY_EVIDENCE_MUTATION", left.Evidence.Mutation},
@@ -76,7 +80,7 @@ func loadFactoryPins(dir string) (definition.Factory, rolePins, error) {
 	if factory.Evidence == nil || strings.TrimSpace(factory.Evidence.Package) == "" || strings.TrimSpace(factory.Evidence.Mutation) == "" {
 		return definition.Factory{}, rolePins{}, fmt.Errorf("%s: evidence package and mutation are required", dir)
 	}
-	if factory.RoleSource == nil || factory.RoleSource.Roster.Path == "" || factory.RoleSource.Seats.PathTemplate == "" {
+	if factory.RoleSource == nil || factory.RoleSource.Roster.Path == "" || factory.RoleSource.Seats.PathTemplate == "" || roleSourceRepo(factory) == "" {
 		return definition.Factory{}, rolePins{}, fmt.Errorf("%s: role source paths are required", dir)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "role-pins.json"))
@@ -151,6 +155,13 @@ func sameBlobs(got, want map[string]string) bool {
 		}
 	}
 	return true
+}
+
+func roleSourceRepo(factory definition.Factory) string {
+	if factory.RoleSource == nil || factory.RoleSource.Repo.Owner == "" || factory.RoleSource.Repo.Name == "" {
+		return ""
+	}
+	return factory.RoleSource.Repo.Owner + "/" + factory.RoleSource.Repo.Name
 }
 
 func repoID(factory definition.Factory) string {

@@ -236,11 +236,11 @@ jobs:
           FACTORY_GITHUB_API_BASE: https://api.github.com
         run: |
           set -euo pipefail
-          export ROLE_REPO="${PRIMARY_REPO}"
+          export FACTORY_ROLE_SOURCE_REPO="${PRIMARY_ROLE_REPO}"
           export ROLE_PIN="${PRIMARY_PIN}"
           export FACTORY_ROLE_SOURCE="${RUNNER_TEMP}/role-src"
           go run ./e2e/conformance/cmd/conform fetch-pin
-          export ROLE_REPO="${SECOND_REPO}"
+          export FACTORY_ROLE_SOURCE_REPO="${SECOND_ROLE_REPO}"
           export ROLE_PIN="${SECOND_PIN}"
           export FACTORY_ROLE_SOURCE="${RUNNER_TEMP}/role-src-2"
           go run ./e2e/conformance/cmd/conform fetch-pin

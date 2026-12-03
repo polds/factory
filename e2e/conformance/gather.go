@@ -493,20 +493,19 @@ func dreamingGitRemote() (string, error) {
 }
 
 func activeRepo() (string, error) {
-	if raw := strings.TrimSpace(os.Getenv("FACTORY_PUBLISH_DRAFT_REPO")); raw != "" {
-		return oneRepo(raw, "FACTORY_PUBLISH_DRAFT_REPO")
+	raw := strings.TrimSpace(os.Getenv("FACTORY_PUBLISH_DRAFT_REPO"))
+	if raw == "" {
+		return "", errors.New("missing FACTORY_PUBLISH_DRAFT_REPO")
 	}
-	if raw := strings.TrimSpace(os.Getenv("ROLE_REPO")); raw != "" {
-		return oneRepo(raw, "ROLE_REPO")
-	}
-	return "", errors.New("missing FACTORY_PUBLISH_DRAFT_REPO")
+	return oneRepo(raw, "FACTORY_PUBLISH_DRAFT_REPO")
 }
 
 func roleRepo() (string, error) {
-	if raw := strings.TrimSpace(os.Getenv("ROLE_REPO")); raw != "" {
-		return oneRepo(raw, "ROLE_REPO")
+	raw := strings.TrimSpace(os.Getenv("FACTORY_ROLE_SOURCE_REPO"))
+	if raw == "" {
+		return "", errors.New("missing FACTORY_ROLE_SOURCE_REPO")
 	}
-	return activeRepo()
+	return oneRepo(raw, "FACTORY_ROLE_SOURCE_REPO")
 }
 
 func oneRepo(raw, name string) (string, error) {
@@ -745,11 +744,17 @@ func fillRole(world *World) error {
 			}
 			world.BlobWant = want
 		}
-		pkg := configuredPackage()
+		pkg, pkgErr := configuredPackage()
+		if pkgErr != nil {
+			return pkgErr
+		}
 		info, statErr := os.Stat(filepath.Join(dir, filepath.FromSlash(pkg)))
 		world.EvidencePackage = statErr == nil && info.IsDir()
 		world.DBWired = packageWired(dir, pkg)
-		mut := configuredMutation()
+		mut, mutErr := configuredMutation()
+		if mutErr != nil {
+			return mutErr
+		}
 		goal, _ := LoadGoal()
 		world.MutationOK = harness.EvidenceMutationPath(mut) == nil && mut != "" && strings.Contains(goal, "FACTORY_EVIDENCE_MUTATION")
 	}
@@ -764,12 +769,20 @@ func runLive(ctx context.Context) error {
 	return runLiveChain(ctx)
 }
 
-func configuredPackage() string {
-	return strings.TrimPrefix(envDefault("FACTORY_EVIDENCE_PACKAGE", "oracle"), "./")
+func configuredPackage() (string, error) {
+	v := strings.TrimSpace(os.Getenv("FACTORY_EVIDENCE_PACKAGE"))
+	if v == "" {
+		return "", errors.New("missing FACTORY_EVIDENCE_PACKAGE")
+	}
+	return strings.TrimPrefix(v, "./"), nil
 }
 
-func configuredMutation() string {
-	return envDefault("FACTORY_EVIDENCE_MUTATION", configuredPackage()+"/tenant_test.go")
+func configuredMutation() (string, error) {
+	v := strings.TrimSpace(os.Getenv("FACTORY_EVIDENCE_MUTATION"))
+	if v == "" {
+		return "", errors.New("missing FACTORY_EVIDENCE_MUTATION")
+	}
+	return v, nil
 }
 
 func envDefault(name, fallback string) string {

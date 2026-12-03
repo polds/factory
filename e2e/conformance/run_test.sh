@@ -14,8 +14,7 @@ if [[ "${MODE:-offline}" != "offline" ]]; then
 fi
 
 echo "offline rows: P1-P14, secure case, attest, publish-repo LoadDir, HTTP scope, approval and delivery 403, role_blobs, fail-closed inputs"
-go test -count=1 -timeout 15m ./e2e/conformance/ -run 'TestOfflineMatrix|TestWorstCaseExample|TestDetailRedactsNeedles|TestModelInfoFallbacks|TestWidgetIsolation|TestExampleDefinitions|TestUnsetAndMalformedInputsFail|TestRoleBlobsOneShape|TestLiveDefinitionsFailClosed'
-echo "conformance offline PASS"
+go test -count=1 -timeout 15m ./e2e/conformance/ -run 'TestOfflineMatrix|TestWorstCaseExample|TestDetailRedactsNeedles|TestModelInfoFallbacks|TestWidgetIsolation|TestExampleDefinitions|TestUnsetAndMalformedInputsFail|TestRoleBlobsOneShape|TestLiveDefinitionsFailClosed|TestEmptyPrefixFailsP14|TestPrimaryNameRequired|TestEvidencePackageRequired'
 
 if [[ -n "${FACTORY_TEST_DATABASE_URL:-}" && -n "${FACTORY_TEST_S3_ENDPOINT:-}" ]]; then
   echo "rehearsal rows: chain, secrets, foreign-repo mint, factory_budgets, run token, issue key"
@@ -23,5 +22,6 @@ if [[ -n "${FACTORY_TEST_DATABASE_URL:-}" && -n "${FACTORY_TEST_S3_ENDPOINT:-}" 
   go test -count=1 -timeout 30m ./internal/server \
     -run '^(TestProducedHeadReviewerPipeline|TestDraftPublishRequiresReviewerPass|TestRunSpendHardStop|TestHarnessSecretsNotInProc|TestPublisherRouteAllowlist|TestPublishGitRejectsBearer|TestGitHTTPAuthHeader|TestSecondFactoryPublishRefusesSameIssue|TestMintRefusesUnlistedBeforeLookup|TestFactorySecretValuesDoNotCross)$'
 else
-  echo "rehearsal rows not run: secrets, foreign-repo mint, factory_budgets, run token, issue key"
+  echo "rehearsal rows not run: chain, secrets, foreign-repo mint, factory_budgets, run token, issue key"
 fi
+echo "conformance offline PASS"

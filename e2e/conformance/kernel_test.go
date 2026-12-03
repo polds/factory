@@ -158,6 +158,8 @@ func TestDriverKernelAncestors(t *testing.T) {
 		"FACTORY_SWEEP_LOG=" + sweepLog,
 		"FACTORY_EVIDENCE_PACKAGE=oracle",
 		"FACTORY_EVIDENCE_MUTATION=oracle/tenant_test.go",
+		"FACTORY_PRIMARY_NAME=pipe",
+		"FACTORY_ROLE_SOURCE_REPO=" + DreamingRepo,
 		"DREAMING_PIN=" + pin,
 		"FACTORY_PUBLISH_DRAFT_REPO=" + DreamingRepo,
 		"FACTORY_REF_PREFIX=" + RefPrefix,
