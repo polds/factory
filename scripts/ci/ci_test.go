@@ -62,6 +62,7 @@ func TestGoToolchainMatchFixtures(t *testing.T) {
 		name       string
 		gomod      string
 		dockerfile string
+		filename   string
 		wantCode   int
 		wantSubstr string
 	}{
@@ -158,10 +159,168 @@ func TestGoToolchainMatchFixtures(t *testing.T) {
 			wantCode:   1,
 			wantSubstr: "unparseable",
 		},
+		{
+			name:       "continuation-older",
+			gomod:      withToolchain,
+			dockerfile: "FROM --platform=linux/amd64 \\\n    golang:1.26.9-alpine AS build\n",
+			wantCode:   1,
+			wantSubstr: "golang:1.26.9-alpine (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "continuation-second-stage",
+			gomod:      withToolchain,
+			dockerfile: "FROM golang:1.26.11 AS build\nFROM --platform=linux/amd64 \\\n    golang:1.26.9 AS old\n",
+			wantCode:   1,
+			wantSubstr: "Dockerfile:2: golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "continuation-match",
+			gomod:      withToolchain,
+			dockerfile: "FROM --platform=linux/amd64 \\\n    golang:1.26.11-alpine AS build\n",
+			wantCode:   0,
+			wantSubstr: "golang:1.26.11-alpine (1.26.11) >= 1.26.11",
+		},
+		{
+			name:       "continuation-skipped-comment",
+			gomod:      withToolchain,
+			dockerfile: "FROM --platform=linux/amd64 \\\n# platform pin\n    golang:1.26.9 AS build\n",
+			wantCode:   1,
+			wantSubstr: "golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "continuation-blank-line",
+			gomod:      withToolchain,
+			dockerfile: "FROM --platform=linux/amd64 \\\n\n    golang:1.26.9 AS build\n",
+			wantCode:   1,
+			wantSubstr: "golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "continuation-trailing-blanks",
+			gomod:      withToolchain,
+			dockerfile: "FROM --platform=linux/amd64 \\   \n    golang:1.26.9 AS build\n",
+			wantCode:   1,
+			wantSubstr: "golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "comment-backslash-does-not-continue",
+			gomod:      withToolchain,
+			dockerfile: "# note \\\nFROM golang:1.26.9\n",
+			wantCode:   1,
+			wantSubstr: "Dockerfile:2: golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "registry-docker-io-library-older",
+			gomod:      withToolchain,
+			dockerfile: "FROM docker.io/library/golang:1.26.9-alpine AS b\n",
+			wantCode:   1,
+			wantSubstr: "docker.io/library/golang:1.26.9-alpine (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "registry-library-older",
+			gomod:      withToolchain,
+			dockerfile: "FROM library/golang:1.26.9\n",
+			wantCode:   1,
+			wantSubstr: "library/golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "registry-mirror-older",
+			gomod:      withToolchain,
+			dockerfile: "FROM mirror.gcr.io/library/golang:1.26.9\n",
+			wantCode:   1,
+			wantSubstr: "mirror.gcr.io/library/golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "registry-docker-io-older",
+			gomod:      withToolchain,
+			dockerfile: "FROM docker.io/golang:1.26.9\n",
+			wantCode:   1,
+			wantSubstr: "docker.io/golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "registry-port-older",
+			gomod:      withToolchain,
+			dockerfile: "FROM localhost:5000/library/golang:1.26.9\n",
+			wantCode:   1,
+			wantSubstr: "localhost:5000/library/golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "registry-qualified-match",
+			gomod:      withToolchain,
+			dockerfile: "FROM docker.io/library/golang:1.26.11 AS build\n",
+			wantCode:   0,
+			wantSubstr: "docker.io/library/golang:1.26.11 (1.26.11) >= 1.26.11",
+		},
+		{
+			name:       "registry-case-insensitive",
+			gomod:      withToolchain,
+			dockerfile: "FROM Docker.IO/Library/Golang:1.26.9\n",
+			wantCode:   1,
+			wantSubstr: "Docker.IO/Library/Golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "digest-only",
+			gomod:      withToolchain,
+			dockerfile: "FROM golang@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS b\n",
+			wantCode:   1,
+			wantSubstr: "unparseable golang image golang@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb",
+		},
+		{
+			name:       "digest-only-registry",
+			gomod:      withToolchain,
+			dockerfile: "FROM mirror.gcr.io/library/golang@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS b\n",
+			wantCode:   1,
+			wantSubstr: "unparseable golang image mirror.gcr.io/library/golang@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb",
+		},
+		{
+			name:       "filename-dockerfile-build",
+			gomod:      withToolchain,
+			filename:   "Dockerfile.build",
+			dockerfile: "FROM golang:1.26.9 AS build\n",
+			wantCode:   1,
+			wantSubstr: "Dockerfile.build:1: golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "filename-containerfile",
+			gomod:      withToolchain,
+			filename:   "Containerfile",
+			dockerfile: "FROM golang:1.26.9\n",
+			wantCode:   1,
+			wantSubstr: "Containerfile:1: golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "filename-lowercase-dockerfile",
+			gomod:      withToolchain,
+			filename:   "dockerfile",
+			dockerfile: "FROM golang:1.26.9\n",
+			wantCode:   1,
+			wantSubstr: "dockerfile:1: golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "filename-containerfile-suffix",
+			gomod:      withToolchain,
+			filename:   "git.Containerfile",
+			dockerfile: "FROM golang:1.26.9\n",
+			wantCode:   1,
+			wantSubstr: "git.Containerfile:1: golang:1.26.9 (1.26.9) is older than 1.26.11",
+		},
+		{
+			name:       "not-official-namespace",
+			gomod:      withToolchain,
+			dockerfile: "FROM myteam/golang:1.26.9\n",
+			wantCode:   0,
+			wantSubstr: "no FROM golang stages",
+		},
+		{
+			name:       "not-official-extra-path",
+			gomod:      withToolchain,
+			dockerfile: "FROM example.com/team/golang:1.26.9\n",
+			wantCode:   0,
+			wantSubstr: "no FROM golang stages",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			code, out := runToolchainMatch(t, script, tt.gomod, tt.dockerfile)
+			code, out := runToolchainMatch(t, script, tt.gomod, tt.dockerfile, tt.filename)
 			if code != tt.wantCode {
 				t.Fatalf("exit %d, want %d\n%s", code, tt.wantCode, out)
 			}
@@ -177,13 +336,16 @@ func toolchainScript(t *testing.T) string {
 	return filepath.Join(repoRoot(t), "scripts", "ci", "go-toolchain-match.sh")
 }
 
-func runToolchainMatch(t *testing.T, script, gomod, dockerfile string) (int, string) {
+func runToolchainMatch(t *testing.T, script, gomod, dockerfile, filename string) (int, string) {
 	t.Helper()
+	if filename == "" {
+		filename = "Dockerfile"
+	}
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(gomod), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(dockerfile), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, filename), []byte(dockerfile), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("bash", script, dir)
