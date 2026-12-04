@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -268,6 +270,21 @@ func (s *Server) matchToken(ctx context.Context, runID string, sum []byte) (stri
 	return matched, matched != "", nil
 }
 
+// leaderScopeFromURL is the first search_path entry, or public when the
+// URL does not set one. Replicas pass the same URL, so they share a scope.
+func leaderScopeFromURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "public"
+	}
+	scope := strings.TrimSpace(strings.Split(u.Query().Get("search_path"), ",")[0])
+	scope = strings.Trim(scope, `"`)
+	if scope == "" {
+		return "public"
+	}
+	return scope
+}
+
 func (s *Server) isLeader(ctx context.Context) bool {
 	s.leaderMu.Lock()
 	defer s.leaderMu.Unlock()
@@ -275,11 +292,19 @@ func (s *Server) isLeader(ctx context.Context) bool {
 		return false
 	}
 	var ok bool
-	if err := s.leader.QueryRow(ctx, `SELECT pg_try_advisory_lock($1::int4, $2::int4)`, leaderLockClass, leaderLockObj).Scan(&ok); err != nil {
+	if err := s.leader.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, $2::bigint))`, s.leaderScope, leaderLockSalt).Scan(&ok); err != nil {
 		s.log.Error("leader lock", "err", err)
 		return false
 	}
 	return ok
+}
+
+func (s *Server) unlockLeader(ctx context.Context) error {
+	if s.leader == nil {
+		return errors.New("server: no leader connection")
+	}
+	_, err := s.leader.Exec(ctx, `SELECT pg_advisory_unlock(hashtextextended($1, $2::bigint))`, s.leaderScope, leaderLockSalt)
+	return err
 }
 
 func newServerSessionID() (string, error) {

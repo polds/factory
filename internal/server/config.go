@@ -38,8 +38,11 @@ const (
 	// server-written event cannot collide with an ingested batch.
 	serverEventBase = 1_000_000_000
 
-	leaderLockClass int32 = 748293
-	leaderLockObj   int32 = 2
+	// leaderLockSalt is mixed with the schema name so replicas of one schema
+	// elect one leader. A different schema in the same database does not
+	// take that lock. Migrate uses the two-int key (748293, 1), which does
+	// not overlap this single-key lock.
+	leaderLockSalt int64 = 748293
 
 	// serverSessionLockSalt is the hashtextextended salt for a process
 	// session lock. It is not the definition salt (2), the run-event

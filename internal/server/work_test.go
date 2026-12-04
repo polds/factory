@@ -1195,7 +1195,7 @@ func releaseLeaderConn(t *testing.T, s *Server) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if _, err := s.leader.Exec(ctx, `SELECT pg_advisory_unlock($1::int4, $2::int4)`, leaderLockClass, leaderLockObj); err != nil {
+	if err := s.unlockLeader(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.leader.Close(ctx); err != nil {

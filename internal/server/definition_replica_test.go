@@ -121,6 +121,10 @@ func TestGitPollerIsolatesFactories(t *testing.T) {
 		},
 	})
 	b := openReplica(t, env)
+	// Election is per schema. Wait until one of these replicas holds it
+	// before expecting a poll, instead of hoping the 8s clone window
+	// covers a lock still held at Open.
+	waitUntilElected(t, env.srv, b.srv)
 
 	alphaURL := "https://alpha.example/alpha.git"
 	betaURL := "https://beta.example/beta.git"
@@ -470,6 +474,20 @@ func waitDigest(t *testing.T, env *env, name, previous string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("%s digest stayed %s", name, previous)
+}
+
+func waitUntilElected(t *testing.T, servers ...*Server) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, srv := range servers {
+			if srv.isLeader(context.Background()) {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("no replica became the definition poller leader")
 }
 
 func waitForClone(t *testing.T, cloner *urlCloner, url string) {
