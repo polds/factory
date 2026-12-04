@@ -73,6 +73,43 @@ type AppliedSnapshot struct {
 	Files        []SnapshotFile
 }
 
+// AppliedIdentity is the current definition id and generation for one
+// factory. It does not read the file body. A missing factory is ErrNotFound.
+// A key that matches two rows is ErrAmbiguousFactory.
+func (s *Store) AppliedIdentity(ctx context.Context, nameOrID string) (string, string, int64, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT f.id, COALESCE(f.current_definition_id, ''), COALESCE(d.generation, 0)
+		FROM factories f
+		LEFT JOIN definitions d ON d.id = f.current_definition_id
+		WHERE f.id = $1 OR f.name = $1`, nameOrID)
+	if err != nil {
+		return "", "", 0, fmt.Errorf("store: definition identity: %w", err)
+	}
+	defer rows.Close()
+	type identityRow struct {
+		id, defID  string
+		generation int64
+	}
+	var found []identityRow
+	for rows.Next() {
+		var row identityRow
+		if err := rows.Scan(&row.id, &row.defID, &row.generation); err != nil {
+			return "", "", 0, fmt.Errorf("store: definition identity: %w", err)
+		}
+		found = append(found, row)
+	}
+	if err := rows.Err(); err != nil {
+		return "", "", 0, fmt.Errorf("store: definition identity: %w", err)
+	}
+	if len(found) == 0 {
+		return "", "", 0, ErrNotFound
+	}
+	if len(found) > 1 {
+		return "", "", 0, ErrAmbiguousFactory
+	}
+	return found[0].id, found[0].defID, found[0].generation, nil
+}
+
 // ReadAppliedSnapshot loads the applied tree and its source. A missing
 // factory is ErrNotFound. A database error is returned as-is so the caller
 // does not serve a memory copy.

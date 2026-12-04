@@ -170,6 +170,18 @@ func (s *Server) rememberLoaded(ctx context.Context, tree *definition.Tree, fac 
 		next.byName[agent.Name] = agent.ID
 		next.byID[agent.ID] = boundAgent{name: agent.Name, agent: spec, runner: tree.Runners[spec.Runner]}
 	}
+	// Seed the scheduler cache with the row just written so a tick does not
+	// read the file body back. A later generation still reloads from the store.
+	defID, gen := "", int64(0)
+	if s.store != nil {
+		id, storedID, storedGen, idErr := s.store.AppliedIdentity(ctx, fac.ID)
+		if idErr != nil {
+			return idErr
+		}
+		if id == fac.ID {
+			defID, gen = storedID, storedGen
+		}
+	}
 	s.mu.Lock()
 	prev := s.loaded.dir
 	if s.loadedBy == nil {
@@ -179,6 +191,12 @@ func (s *Server) rememberLoaded(ctx context.Context, tree *definition.Tree, fac 
 	// The default snapshot follows the apply so a single-factory process
 	// still sees the tree it just published. Other factories stay in loadedBy.
 	s.loaded = next
+	if defID != "" {
+		if s.treeCache == nil {
+			s.treeCache = map[string]appliedTreeCache{}
+		}
+		s.treeCache[fac.ID] = appliedTreeCache{definitionID: defID, generation: gen, value: next}
+	}
 	used := false
 	for _, row := range s.loadedBy {
 		if row.dir == prev {
@@ -223,18 +241,24 @@ func (s *Server) snapshotFor(ctx context.Context, factoryID string) (loaded, err
 		}
 		return loaded{}, nil
 	}
-	snap, err := s.store.ReadAppliedSnapshot(ctx, factoryID)
+	// The identity read is the freshness check. The file body is loaded only
+	// when this process has no tree for that definition id and generation.
+	id, defID, gen, err := s.store.AppliedIdentity(ctx, factoryID)
 	if err != nil {
 		return loaded{}, err
 	}
-	if snap.FactoryID != factoryID && snap.Name != factoryID {
-		return loaded{}, store.ErrNotFound
-	}
 	s.mu.Lock()
-	cached, ok := s.treeCache[snap.FactoryID]
+	cached, ok := s.treeCache[id]
 	s.mu.Unlock()
-	if ok && cached.definitionID == snap.DefinitionID && cached.definitionID != "" && cached.generation == snap.Generation {
+	if ok && cached.definitionID == defID && defID != "" && cached.generation == gen {
 		return cached.value, nil
+	}
+	snap, err := s.store.ReadAppliedSnapshot(ctx, id)
+	if err != nil {
+		return loaded{}, err
+	}
+	if snap.FactoryID != id {
+		return loaded{}, store.ErrNotFound
 	}
 	next, err := s.materializeApplied(ctx, snap)
 	if err != nil {

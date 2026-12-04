@@ -96,6 +96,9 @@ func TestReadAppliedSnapshotAmbiguous(t *testing.T) {
 	if _, err := h.st.ReadAppliedSnapshot(ctx, alpha.ID); !errors.Is(err, store.ErrAmbiguousFactory) {
 		t.Fatalf("snapshot err %v", err)
 	}
+	if _, _, _, err := h.st.AppliedIdentity(ctx, alpha.ID); !errors.Is(err, store.ErrAmbiguousFactory) {
+		t.Fatalf("identity err %v", err)
+	}
 	if _, err := h.st.GetFactory(ctx, alpha.ID); !errors.Is(err, store.ErrAmbiguousFactory) {
 		t.Fatalf("factory err %v", err)
 	}
