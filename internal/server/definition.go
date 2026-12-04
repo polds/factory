@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -38,23 +37,36 @@ func (s *Server) applyBoot(ctx context.Context) error {
 	if err := s.restoreBootstrapGrant(ctx); err != nil {
 		return err
 	}
-	if s.apiBacked() {
-		if _, err := os.Stat(filepath.Join(s.cfg.DefinitionPath, "factory.yaml")); err != nil {
-			if os.IsNotExist(err) {
-				s.setAPIServed(readAPIGeneration(s.cfg.DefinitionPath), nil)
-				return nil
-			}
+	name := factoryDeclaredName(s.cfg.DefinitionPath)
+	if name != "" {
+		snap, err := s.store.ReadAppliedSnapshot(ctx, name)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		// Git and API factories are served from the database. Re-applying
+		// this pod's disk would hide a tree another replica already applied.
+		// A path source is the chart directory, so boot still publishes it.
+		if err == nil && snap.Source.Kind != store.SourcePath && snap.Source.Kind != "" {
+			return s.hydrate(ctx, snap)
+		}
+	}
+	if name == "" {
+		// An empty directory is not a definition. API mode waits for PUT.
+		// A second replica of a git or path install serves the rows that
+		// are already in the database and does not publish the empty dir.
+		if s.processSource().Kind == store.SourceAPI {
+			return nil
+		}
+		factories, err := s.store.ListFactories(ctx)
+		if err != nil {
+			return err
+		}
+		if len(factories) > 0 {
+			return nil
 		}
 	}
 	if err := s.publishDirectory(ctx, s.cfg.DefinitionPath); err != nil {
 		return err
-	}
-	if s.apiBacked() {
-		files, err := definitionFiles(s.cfg.DefinitionPath)
-		if err != nil {
-			return err
-		}
-		s.setAPIServed(readAPIGeneration(s.cfg.DefinitionPath), files)
 	}
 	return nil
 }
@@ -83,6 +95,30 @@ func (s *Server) applyTreeDir(ctx context.Context, tree *definition.Tree, dir st
 	if err != nil {
 		return "", err
 	}
+	opt := applyOptionsFrom(ctx)
+	applied.Source = opt.explicit
+	def := s.processSource()
+	applied.DefaultSource = &def
+	applied.Digest = tree.Digest
+	applied.Generation = opt.generation
+	applied.CheckGeneration = opt.checkGeneration
+	existing, readErr := s.store.ReadAppliedSnapshot(ctx, tree.Factory.Name)
+	if readErr != nil && !errors.Is(readErr, store.ErrNotFound) {
+		return "", readErr
+	}
+	if opt.gitSHA != "" {
+		applied.GitSHA = opt.gitSHA
+	} else if readErr == nil {
+		applied.GitSHA = existing.GitSHA
+	}
+	if !opt.checkGeneration && readErr == nil {
+		applied.Generation = existing.Generation
+	}
+	files, err := snapshotFilesJSON(dir)
+	if err != nil {
+		return "", err
+	}
+	applied.FilesJSON = files
 	applied.SingleFactory = s.patMode()
 	_, lookupErr := s.store.GetFactory(ctx, tree.Factory.Name)
 	created := errors.Is(lookupErr, store.ErrNotFound)
@@ -93,6 +129,13 @@ func (s *Server) applyTreeDir(ctx context.Context, tree *definition.Tree, dir st
 	if errors.Is(err, store.ErrSecondFactory) {
 		return "", errors.New("server: FACTORY_GITHUB_TOKEN_MODE=pat refuses a second factory")
 	}
+	if errors.Is(err, store.ErrSecondSource) {
+		return "", api.ErrSecondDefinitionSource
+	}
+	var stale *store.StaleGenerationError
+	if errors.As(err, &stale) {
+		return "", err
+	}
 	if err != nil {
 		return "", err
 	}
@@ -100,31 +143,13 @@ func (s *Server) applyTreeDir(ctx context.Context, tree *definition.Tree, dir st
 	if err != nil {
 		return "", err
 	}
-	agents, err := s.store.ListAgents(ctx, fac.ID)
-	if err != nil {
+	if err := s.rememberLoaded(ctx, tree, fac, dir); err != nil {
 		return "", err
 	}
-	next := loaded{
-		tree:    tree,
-		factory: fac,
-		byName:  make(map[string]string, len(agents)),
-		byID:    make(map[string]boundAgent, len(agents)),
-		dir:     dir,
-	}
-	for _, agent := range agents {
-		spec, ok := tree.Agents[agent.Name]
-		if !ok {
-			continue
-		}
-		next.byName[agent.Name] = agent.ID
-		next.byID[agent.ID] = boundAgent{name: agent.Name, agent: spec, runner: tree.Runners[spec.Runner]}
-	}
-	s.mu.Lock()
-	s.loaded = next
-	s.mu.Unlock()
-	if prev.dir != "" && prev.dir != dir && prev.dir != s.cfg.DefinitionPath {
+	if prev.dir != "" && prev.dir != dir && prev.dir != s.cfg.DefinitionPath && s.snapshot().dir == dir {
 		_ = os.RemoveAll(prev.dir)
 	}
+	s.pokeDef()
 	// Schedules and webhook registrations follow the published tree, before
 	// the dispatcher claims a delivery that names an agent.
 	if err := s.syncDefinition(ctx, tree); err != nil {
@@ -437,14 +462,6 @@ func (s *Server) appliedDefinition(tree *definition.Tree) (store.AppliedDefiniti
 			SpecJSON:  agentSpec,
 		})
 	}
-	source := api.DefinitionLocal
-	var gitSHA string
-	if strings.TrimSpace(s.cfg.DefinitionGitURL) != "" {
-		source = api.DefinitionGit
-		s.mu.Lock()
-		gitSHA = s.gitSHA
-		s.mu.Unlock()
-	}
 	autoNames := make([]string, 0, len(tree.Automations))
 	for name := range tree.Automations {
 		autoNames = append(autoNames, name)
@@ -475,8 +492,7 @@ func (s *Server) appliedDefinition(tree *definition.Tree) (store.AppliedDefiniti
 	return store.AppliedDefinition{
 		SchemaVersion:    tree.Factory.SchemaVersion,
 		Alias:            tree.Factory.Alias,
-		DefinitionSource: source,
-		GitSHA:           gitSHA,
+		DefinitionSource: api.DefinitionLocal,
 		SpecJSON:         spec,
 		Agents:           agents,
 		Runners:          runners,

@@ -242,6 +242,14 @@ func (h *handler) handleApply(w http.ResponseWriter, r *http.Request) {
 		ref, diags, err = applier.ApplyDefinitionTree(r.Context(), r.PathValue("uid"), bytes.NewReader(body))
 	}
 	if err != nil {
+		if errors.Is(err, ErrSecondDefinitionSource) {
+			writeProblem(w, http.StatusConflict, "factory definition source is fixed")
+			return
+		}
+		if errors.Is(err, ErrDefinitionSourceInvalid) {
+			writeProblem(w, http.StatusBadRequest, "definition source is invalid")
+			return
+		}
 		h.writeBackendErr(w, err)
 		return
 	}

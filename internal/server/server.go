@@ -93,6 +93,15 @@ type Config struct {
 	DefinitionGitInterval      time.Duration
 	// DefinitionGitCloner overrides the git cloner. Tests set it.
 	DefinitionGitCloner defsync.Cloner
+	// DefinitionStore is shared or pod. Empty means shared: applied
+	// definitions live in the database. pod keeps the per-pod store, and
+	// operator mode then still refuses more than one replica.
+	DefinitionStore string
+	// ControlPlaneReplicas and ControlPlaneAutoscaling are the chart values.
+	// Open refuses operator mode when they ask for more than one pod and
+	// the definition store is not shared.
+	ControlPlaneReplicas    int
+	ControlPlaneAutoscaling bool
 
 	// M4 ingress and outbound. Empty secrets leave that integration off.
 	// GitHubTokenMode is app or pat. pat is the default so a planted
@@ -390,13 +399,11 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		_ = s.Close()
 		return nil, err
 	}
-	// Scheduler loops, the session watch, the dispatcher, and the cron ticker.
-	// Sampler and improvement loops start only when their interval is positive
-	// so existing tests that leave the field zero do not grow a goroutine.
-	loops := 6
-	if cfg.DefinitionGitURL != "" {
-		loops++
-	}
+	// Scheduler loops, the session watch, the dispatcher, the cron ticker,
+	// and the per-factory definition poller supervisor. Sampler and
+	// improvement loops start only when their interval is positive so
+	// existing tests that leave the field zero do not grow a goroutine.
+	loops := 7
 	if cfg.SamplerInterval > 0 {
 		loops++
 	}
@@ -410,9 +417,7 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 	go s.watchSession()
 	go s.dispatchLoop()
 	go s.cronLoop()
-	if cfg.DefinitionGitURL != "" {
-		go s.defsyncLoop()
-	}
+	go s.defsyncLoop()
 	if cfg.SamplerInterval > 0 {
 		go s.sampleLoop()
 	}
@@ -464,6 +469,24 @@ func normalize(cfg Config) (Config, error) {
 	}
 	if cfg.Secrets == nil {
 		cfg.Secrets = map[string]string{}
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.DefinitionStore)) {
+	case "", "shared":
+		cfg.DefinitionStore = "shared"
+	case "pod":
+		cfg.DefinitionStore = "pod"
+	default:
+		return Config{}, fmt.Errorf("server: FACTORY_DEFINITION_STORE %q is invalid", cfg.DefinitionStore)
+	}
+	// Operator mode serves API definitions. More than one replica on the
+	// per-pod store would split those definitions, so start fails closed.
+	// Chart-only mode does not set DefinitionSource to api and may keep
+	// two replicas.
+	if cfg.DefinitionStore != "shared" &&
+		strings.EqualFold(strings.TrimSpace(cfg.DefinitionSource), "api") &&
+		strings.TrimSpace(cfg.DefinitionGitURL) == "" &&
+		(cfg.ControlPlaneReplicas > 1 || cfg.ControlPlaneAutoscaling) {
+		return Config{}, errors.New("operator.enabled needs controlPlane.replicas=1 (API-backed definitions are per pod)")
 	}
 	if cfg.DefinitionGitURL != "" {
 		if cfg.DefinitionGitRef == "" {

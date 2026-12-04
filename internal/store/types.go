@@ -253,6 +253,11 @@ type Agent struct {
 
 // AppliedDefinition is one transaction. A missing runner fails the foreign key and leaves the previous definition.
 // SingleFactory refuses to insert a second factory name.
+//
+// Source, when set, is the source this apply names. A factory that already
+// has a different source is rejected. Nil means the apply omits a source:
+// an existing row is kept, and DefaultSource is copied only when the factory
+// has no row yet. Poll and serve never read DefaultSource.
 type AppliedDefinition struct {
 	SchemaVersion    string
 	Alias            string
@@ -263,6 +268,16 @@ type AppliedDefinition struct {
 	Agents           []DefinedAgent
 	Runners          []DefinedRunner
 	Automations      []DefinedAutomation
+	// Digest is the applied tree digest. FilesJSON is the complete file list.
+	// A partial list is not written.
+	Digest     string
+	FilesJSON  json.RawMessage
+	Generation int64
+	// CheckGeneration rejects the apply when Generation is not newer than
+	// the generation currently serving. The previous row stays applied.
+	CheckGeneration bool
+	Source          *DefinitionSource
+	DefaultSource   *DefinitionSource
 }
 
 // DefinedAutomation is one automation declared by an applied definition.

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/polds/factory/internal/api"
 	"github.com/polds/factory/internal/definition"
@@ -18,58 +20,19 @@ import (
 )
 
 func (s *Server) Definition(ctx context.Context, factory string) (api.DefinitionView, error) {
-	fac, err := s.factory(ctx, factory)
-	if err != nil {
+	if _, err := s.factory(ctx, factory); err != nil {
 		return api.DefinitionView{}, err
 	}
-	snap := s.snapshot()
-	view := api.DefinitionView{
-		Source:   api.DefinitionLocal,
-		Editable: true,
-		Files:    []api.DefinitionFile{},
-	}
-	if s.apiBacked() {
-		view.Source = api.DefinitionSourceAPI
-		view.Editable = false
-		view.Files = s.apiDefinitionFiles()
-		return view, nil
-	}
-	if strings.TrimSpace(s.cfg.DefinitionGitURL) != "" {
-		view.Source = api.DefinitionGit
-		view.Editable = false
-		view.ProductionRef = s.cfg.DefinitionGitProductionRef
-		view.GitSHA = s.currentGitSHA(ctx, fac.ID)
-		view.ForgeURL = forgeTreeURL(s.cfg.DefinitionGitURL, view.GitSHA, s.cfg.DefinitionGitSubdir)
-	}
-	dir := snap.dir
-	if dir == "" {
-		dir = s.cfg.DefinitionPath
-	}
-	files, err := definitionFiles(dir)
+	// The database is the applied tree. A read error is not filled from
+	// this process's memory or from another factory's source.
+	snap, err := s.store.ReadAppliedSnapshot(ctx, factory)
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return api.DefinitionView{}, api.ErrNotFound
+		}
 		return api.DefinitionView{}, err
 	}
-	view.Files = files
-	return view, nil
-}
-
-func (s *Server) currentGitSHA(ctx context.Context, factoryID string) string {
-	s.mu.Lock()
-	sha := s.gitSHA
-	s.mu.Unlock()
-	if sha != "" {
-		return sha
-	}
-	var stored string
-	err := s.db.QueryRow(ctx, `
-		SELECT COALESCE(d.git_sha, '')
-		FROM factories f
-		JOIN definitions d ON d.id = f.current_definition_id
-		WHERE f.id = $1`, factoryID).Scan(&stored)
-	if err != nil {
-		return ""
-	}
-	return stored
+	return s.definitionView(snap)
 }
 
 func definitionDir(dir string) bool {
@@ -93,6 +56,12 @@ func definitionFiles(dir string) ([]api.DefinitionFile, error) {
 			return walkErr
 		}
 		if d.IsDir() {
+			// A git clone of the definition remote keeps its object
+			// database beside the tree. Those files are not the definition,
+			// and a git index contains NUL bytes Postgres jsonb cannot store.
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if !d.Type().IsRegular() {
@@ -106,6 +75,9 @@ func definitionFiles(dir string) ([]api.DefinitionFile, error) {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			return err
+		}
+		if bytes.Contains(body, []byte{0}) || !utf8.Valid(body) {
+			return errors.New("server: definition file " + rel + " is not text")
 		}
 		files = append(files, api.DefinitionFile{Path: rel, Content: string(body)})
 		return nil
