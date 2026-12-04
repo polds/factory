@@ -400,6 +400,11 @@ Shipped behavior where it differs from the sketch above:
   A factory applied before migration `0021` has no source row. GET and PUT
   for that factory fail closed until the operator re-applies it. That apply
   copies the process source only when the row is still absent.
+  Leadership is one advisory lock per schema (`current_schema()` on the
+  leader connection). During an upgrade that changes that schema, old and
+  new pods elect separate leaders for a moment, so both may poll. A claim
+  still takes the queue row with `FOR UPDATE SKIP LOCKED`, so the same run
+  is not handed to two workers.
 - **Values.** `values.yaml` has a `worker:` image default and a `workers:` list.
   `terminationGracePeriodSeconds: 600` is the pod grace described above, not a
   600s process drain.

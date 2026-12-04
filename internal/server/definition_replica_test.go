@@ -350,57 +350,18 @@ func TestDefinitionReadFailsClosedWithoutDatabase(t *testing.T) {
 	env := boot(t, bootOpts{configure: func(cfg *Config) {
 		cfg.DefinitionSource = "api"
 	}})
-	env.srv.setAPIServed(9, []api.DefinitionFile{{
-		Path:    "factory.yaml",
-		Content: "name: m2\nmemory-only-tree\n",
-	}})
 	view, err := env.srv.Definition(context.Background(), "m2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(definitionText(view.Files), "memory-only-tree") {
-		t.Fatal("memory copy was served")
+	if len(view.Files) == 0 {
+		t.Fatal("served no definition files")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	view, err = env.srv.Definition(ctx, "m2")
 	if err == nil {
 		t.Fatalf("served %+v without a database", view.Files)
-	}
-	if strings.Contains(definitionText(view.Files), "memory-only-tree") {
-		t.Fatal("memory copy was served")
-	}
-}
-
-func definitionText(files []api.DefinitionFile) string {
-	var b strings.Builder
-	for _, file := range files {
-		b.WriteString(file.Path)
-		b.WriteByte('\n')
-		b.WriteString(file.Content)
-		b.WriteByte('\n')
-	}
-	return b.String()
-}
-
-func TestOperatorReplicaGuardIsHelm(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	// factoryd does not learn the chart replica count. Open must not invent
-	// that failure; helm-check refuses the per-pod render.
-	cfg := Config{
-		DatabaseURL:             "postgres://127.0.0.1:1/factory?sslmode=disable",
-		APIKey:                  "k",
-		WorkerAPIKey:            "w",
-		DefinitionPath:          t.TempDir(),
-		DefinitionSource:        "api",
-		DefinitionStore:         "pod",
-		ControlPlaneReplicas:    2,
-		ControlPlaneAutoscaling: true,
-	}
-	_, err := Open(ctx, cfg)
-	if err != nil && strings.Contains(err.Error(), "controlPlane.replicas=1") {
-		t.Fatal(err)
 	}
 }
 
@@ -621,6 +582,102 @@ func TestReplicaSchedulesStoredFactory(t *testing.T) {
 	}
 }
 
+func TestApplySeedDoesNotServeStaleTreeAsCurrent(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Skip("FACTORY_TEST_DATABASE_URL unset")
+	}
+	a := boot(t, bootOpts{
+		definition: func(t *testing.T) string { return t.TempDir() },
+		configure: func(cfg *Config) {
+			cfg.DefinitionSource = "api"
+			appMode(t)(cfg)
+		},
+	})
+	b := openReplica(t, a)
+	if _, err := a.factoryClient().PushDefinition(context.Background(), "alpha", api.DefinitionPushRequest{
+		Generation: 1, Files: secretFactoryFiles("alpha", "OLD_SECRET"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A has committed generation 2 before it seeds. B commits generation 3
+	// in that gap. A's seed must not label A's old tree with B's id.
+	a.srv.afterApplyBeforeSeed = func() {
+		a.srv.afterApplyBeforeSeed = nil
+		if _, err := b.factoryClient().PushDefinition(context.Background(), "alpha", api.DefinitionPushRequest{
+			Generation: 3, Files: secretFactoryFiles("alpha", "NEW_SECRET"),
+		}); err != nil {
+			t.Errorf("replica apply: %v", err)
+		}
+	}
+	if _, err := a.factoryClient().PushDefinition(context.Background(), "alpha", api.DefinitionPushRequest{
+		Generation: 2, Files: secretFactoryFiles("alpha", "OLD_SECRET"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := a.srv.store.ReadAppliedSnapshot(context.Background(), "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := a.srv.snapshotFor(context.Background(), snap.FactoryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(loaded.tree.Factory.Secrets, ",")
+	if !strings.Contains(got, "NEW_SECRET") || strings.Contains(got, "OLD_SECRET") {
+		t.Fatalf("scheduled secrets %q", got)
+	}
+}
+
+func TestMaterializeDirsStayBounded(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Skip("FACTORY_TEST_DATABASE_URL unset")
+	}
+	a := boot(t, bootOpts{
+		definition: func(t *testing.T) string { return t.TempDir() },
+		configure: func(cfg *Config) {
+			cfg.DefinitionSource = "api"
+			appMode(t)(cfg)
+		},
+	})
+	b := openReplica(t, a)
+	before, err := filepath.Glob(filepath.Join(os.TempDir(), "factory-applied-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for gen := int64(1); gen <= 10; gen++ {
+		if _, err := a.factoryClient().PushDefinition(context.Background(), "alpha", api.DefinitionPushRequest{
+			Generation: gen, Files: secretFactoryFiles("alpha", "SECRET"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		snap, err := b.srv.store.ReadAppliedSnapshot(context.Background(), "alpha")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.srv.snapshotFor(context.Background(), snap.FactoryID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, err := filepath.Glob(filepath.Join(os.TempDir(), "factory-applied-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) > len(before)+1 {
+		t.Fatalf("applied trees %d -> %d", len(before), len(after))
+	}
+}
+
+func TestLeaderLockFollowsConnectionSchema(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Skip("FACTORY_TEST_DATABASE_URL unset")
+	}
+	a := boot(t, bootOpts{})
+	b := boot(t, bootOpts{})
+	if !a.srv.isLeader(context.Background()) || !b.srv.isLeader(context.Background()) {
+		t.Fatalf("schemas share a leader lock a=%s b=%s", a.srv.leaderScope, b.srv.leaderScope)
+	}
+}
+
 func TestRestartSchedulesEveryStoredFactory(t *testing.T) {
 	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
 		t.Skip("FACTORY_TEST_DATABASE_URL unset")
@@ -701,6 +758,12 @@ func TestPollerDoesNotApplyReplacedSource(t *testing.T) {
 	}, dir, "abc", true, nil, nil)
 	if got := appliedDigest(t, env, "alpha"); got != before {
 		t.Fatalf("stale poller wrote %s -> %s", before, got)
+	}
+	// No explicit source, so a second-source rejection cannot save the row.
+	// Only the stored-source guard may skip this write.
+	env.srv.onFactorySync(snap.FactoryID, "alpha", store.DefinitionSource{}, dir, "def", true, nil, nil)
+	if got := appliedDigest(t, env, "alpha"); got != before {
+		t.Fatalf("unguarded poller wrote %s -> %s", before, got)
 	}
 }
 

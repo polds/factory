@@ -93,15 +93,6 @@ type Config struct {
 	DefinitionGitInterval      time.Duration
 	// DefinitionGitCloner overrides the git cloner. Tests set it.
 	DefinitionGitCloner defsync.Cloner
-	// DefinitionStore is shared or pod. Empty means shared: applied
-	// definitions live in the database. pod keeps the per-pod store, and
-	// operator mode then still refuses more than one replica.
-	DefinitionStore string
-	// ControlPlaneReplicas and ControlPlaneAutoscaling are the chart values.
-	// Open refuses operator mode when they ask for more than one pod and
-	// the definition store is not shared.
-	ControlPlaneReplicas    int
-	ControlPlaneAutoscaling bool
 
 	// M4 ingress and outbound. Empty secrets leave that integration off.
 	// GitHubTokenMode is app or pat. pat is the default so a planted
@@ -179,17 +170,18 @@ type Server struct {
 	gitSHA    string
 	mu        sync.Mutex
 	publishMu sync.Mutex
-	// apiServed is the last complete definition tree an API-backed factory
-	// is serving. Readers take the pointer under mu and do not mutate it.
-	apiServed *apiServed
 	// beforeAPISwap, when set, runs after the new tree is durable and
-	// before apiServed moves. Tests hold it so a concurrent GET still
-	// observes the previous complete tree.
+	// before the on-disk boot directory moves. Tests hold it so a
+	// concurrent GET still observes the previous tree.
 	beforeAPISwap func()
-	leaseMu       sync.Mutex
-	scheduleMu    sync.Mutex
-	countersMu    sync.Mutex
-	counters      scheduler.Counters
+	// afterApplyBeforeSeed runs after this apply has committed and before
+	// the scheduler cache is seeded. Tests use it to commit another
+	// replica's definition in that gap.
+	afterApplyBeforeSeed func()
+	leaseMu              sync.Mutex
+	scheduleMu           sync.Mutex
+	countersMu           sync.Mutex
+	counters             scheduler.Counters
 
 	loaded loaded
 	// loadedBy holds trees for tests and the process that just applied.
@@ -355,6 +347,19 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		st.Close()
 		return nil, fmt.Errorf("server: session: %w", err)
 	}
+	// The connection's search_path, including options=-c and keyword DSNs.
+	// Parsing the URL misses those and would put every such pod on one lock.
+	var leaderScope string
+	if err := leader.QueryRow(ctx, `SELECT current_schema()`).Scan(&leaderScope); err != nil {
+		_ = session.Close(ctx)
+		_ = leader.Close(ctx)
+		pool.Close()
+		st.Close()
+		return nil, fmt.Errorf("server: leader schema: %w", err)
+	}
+	if leaderScope == "" {
+		leaderScope = "public"
+	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	bridge := outbound.NewBridge()
@@ -366,7 +371,7 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		bridge:              bridge,
 		db:                  pool,
 		leader:              leader,
-		leaderScope:         leaderScopeFromURL(cfg.DatabaseURL),
+		leaderScope:         leaderScope,
 		session:             session,
 		sessionID:           sessionID,
 		sessionHeld:         true,
@@ -476,14 +481,6 @@ func normalize(cfg Config) (Config, error) {
 	}
 	if cfg.Secrets == nil {
 		cfg.Secrets = map[string]string{}
-	}
-	switch strings.ToLower(strings.TrimSpace(cfg.DefinitionStore)) {
-	case "", "shared":
-		cfg.DefinitionStore = "shared"
-	case "pod":
-		cfg.DefinitionStore = "pod"
-	default:
-		return Config{}, fmt.Errorf("server: FACTORY_DEFINITION_STORE %q is invalid", cfg.DefinitionStore)
 	}
 	if cfg.DefinitionGitURL != "" {
 		if cfg.DefinitionGitRef == "" {

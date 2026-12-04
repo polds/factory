@@ -143,7 +143,10 @@ func (s *Server) applyTreeDir(ctx context.Context, tree *definition.Tree, dir st
 	if err != nil {
 		return "", err
 	}
-	if err := s.rememberLoaded(ctx, tree, fac, dir); err != nil {
+	if s.afterApplyBeforeSeed != nil {
+		s.afterApplyBeforeSeed()
+	}
+	if err := s.rememberLoaded(ctx, tree, fac, dir, id, applied.Generation); err != nil {
 		return "", err
 	}
 	if prev.dir != "" && prev.dir != dir && prev.dir != s.cfg.DefinitionPath && s.snapshot().dir == dir {

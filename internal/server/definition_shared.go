@@ -147,14 +147,10 @@ func (s *Server) hydrate(ctx context.Context, snap store.AppliedSnapshot) error 
 		_ = os.RemoveAll(dir)
 		return err
 	}
-	return s.rememberLoaded(ctx, tree, fac, dir)
+	return s.rememberLoaded(ctx, tree, fac, dir, snap.DefinitionID, snap.Generation)
 }
 
-func (s *Server) rememberLoaded(ctx context.Context, tree *definition.Tree, fac store.Factory, dir string) error {
-	agents, err := s.store.ListAgents(ctx, fac.ID)
-	if err != nil {
-		return err
-	}
+func bindLoaded(tree *definition.Tree, fac store.Factory, agents []store.Agent, dir string) loaded {
 	next := loaded{
 		tree:    tree,
 		factory: fac,
@@ -170,18 +166,15 @@ func (s *Server) rememberLoaded(ctx context.Context, tree *definition.Tree, fac 
 		next.byName[agent.Name] = agent.ID
 		next.byID[agent.ID] = boundAgent{name: agent.Name, agent: spec, runner: tree.Runners[spec.Runner]}
 	}
-	// Seed the scheduler cache with the row just written so a tick does not
-	// read the file body back. A later generation still reloads from the store.
-	defID, gen := "", int64(0)
-	if s.store != nil {
-		id, storedID, storedGen, idErr := s.store.AppliedIdentity(ctx, fac.ID)
-		if idErr != nil {
-			return idErr
-		}
-		if id == fac.ID {
-			defID, gen = storedID, storedGen
-		}
+	return next
+}
+
+func (s *Server) rememberLoaded(ctx context.Context, tree *definition.Tree, fac store.Factory, dir, defID string, gen int64) error {
+	agents, err := s.store.ListAgents(ctx, fac.ID)
+	if err != nil {
+		return err
 	}
+	next := bindLoaded(tree, fac, agents, dir)
 	s.mu.Lock()
 	prev := s.loaded.dir
 	if s.loadedBy == nil {
@@ -191,6 +184,9 @@ func (s *Server) rememberLoaded(ctx context.Context, tree *definition.Tree, fac 
 	// The default snapshot follows the apply so a single-factory process
 	// still sees the tree it just published. Other factories stay in loadedBy.
 	s.loaded = next
+	// Seed only the definition id and generation this apply wrote. A later
+	// read can observe another replica's commit and would label this older
+	// tree as that newer row.
 	if defID != "" {
 		if s.treeCache == nil {
 			s.treeCache = map[string]appliedTreeCache{}
@@ -264,9 +260,13 @@ func (s *Server) snapshotFor(ctx context.Context, factoryID string) (loaded, err
 	if err != nil {
 		return loaded{}, err
 	}
+	var replaced string
 	s.mu.Lock()
 	if s.treeCache == nil {
 		s.treeCache = map[string]appliedTreeCache{}
+	}
+	if old, exists := s.treeCache[snap.FactoryID]; exists {
+		replaced = old.value.dir
 	}
 	s.treeCache[snap.FactoryID] = appliedTreeCache{
 		definitionID: snap.DefinitionID,
@@ -274,7 +274,32 @@ func (s *Server) snapshotFor(ctx context.Context, factoryID string) (loaded, err
 		value:        next,
 	}
 	s.mu.Unlock()
+	s.dropUnusedTreeDir(replaced)
 	return next, nil
+}
+
+// dropUnusedTreeDir removes a definition directory that no loaded tree still
+// references. The boot directory and an empty path are left in place.
+func (s *Server) dropUnusedTreeDir(dir string) {
+	if dir == "" || dir == s.cfg.DefinitionPath {
+		return
+	}
+	s.mu.Lock()
+	used := s.loaded.dir == dir
+	for _, row := range s.loadedBy {
+		if row.dir == dir {
+			used = true
+		}
+	}
+	for _, row := range s.treeCache {
+		if row.value.dir == dir {
+			used = true
+		}
+	}
+	s.mu.Unlock()
+	if !used {
+		_ = os.RemoveAll(dir)
+	}
 }
 
 func (s *Server) materializeApplied(ctx context.Context, snap store.AppliedSnapshot) (loaded, error) {
@@ -314,22 +339,7 @@ func (s *Server) materializeApplied(ctx context.Context, snap store.AppliedSnaps
 		_ = os.RemoveAll(dir)
 		return loaded{}, err
 	}
-	next := loaded{
-		tree:    tree,
-		factory: fac,
-		byName:  make(map[string]string, len(agents)),
-		byID:    make(map[string]boundAgent, len(agents)),
-		dir:     dir,
-	}
-	for _, agent := range agents {
-		spec, ok := tree.Agents[agent.Name]
-		if !ok {
-			continue
-		}
-		next.byName[agent.Name] = agent.ID
-		next.byID[agent.ID] = boundAgent{name: agent.Name, agent: spec, runner: tree.Runners[spec.Runner]}
-	}
-	return next, nil
+	return bindLoaded(tree, fac, agents, dir), nil
 }
 
 func snapshotFilesJSON(dir string) (json.RawMessage, error) {

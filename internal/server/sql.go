@@ -7,8 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -268,21 +266,6 @@ func (s *Server) matchToken(ctx context.Context, runID string, sum []byte) (stri
 		return "", false, nil
 	}
 	return matched, matched != "", nil
-}
-
-// leaderScopeFromURL is the first search_path entry, or public when the
-// URL does not set one. Replicas pass the same URL, so they share a scope.
-func leaderScopeFromURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "public"
-	}
-	scope := strings.TrimSpace(strings.Split(u.Query().Get("search_path"), ",")[0])
-	scope = strings.Trim(scope, `"`)
-	if scope == "" {
-		return "public"
-	}
-	return scope
 }
 
 func (s *Server) isLeader(ctx context.Context) bool {

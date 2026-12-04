@@ -21,12 +21,6 @@ var _ api.DefinitionPublisher = (*Server)(nil)
 // stays in place. The wrapped text is redacted.
 var errDefinitionRejected = errors.New("server: definition rejected")
 
-// apiServed is one complete definition snapshot.
-type apiServed struct {
-	generation int64
-	files      []api.DefinitionFile
-}
-
 // publishDirectory loads dir and, when it has no errors, applies that tree.
 // Git sync and an API push both use it. An invalid tree is not applied.
 func (s *Server) publishDirectory(ctx context.Context, dir string) error {
@@ -97,10 +91,6 @@ func (s *Server) PublishDefinition(ctx context.Context, name string, req api.Def
 	if tree == nil || len(errorTexts(diags)) > 0 {
 		return s.invalidPush(serving, diags), nil
 	}
-	files, err := definitionFiles(temp)
-	if err != nil {
-		return zero, err
-	}
 	apiSource := store.DefinitionSource{Kind: store.SourceAPI}
 	ctx = withApplyOptions(ctx, applyOptions{
 		explicit:        &apiSource,
@@ -135,7 +125,6 @@ func (s *Server) PublishDefinition(ctx context.Context, name string, req api.Def
 	} else if s.beforeAPISwap != nil {
 		s.beforeAPISwap()
 	}
-	s.setAPIServed(req.Generation, files)
 	return api.DefinitionPushResponse{
 		Valid:               true,
 		Errors:              []api.Diagnostic{},
@@ -175,14 +164,6 @@ func (s *Server) redactDiags(diags []definition.Diagnostic) []api.Diagnostic {
 		})
 	}
 	return out
-}
-
-func (s *Server) setAPIServed(generation int64, files []api.DefinitionFile) {
-	cp := make([]api.DefinitionFile, len(files))
-	copy(cp, files)
-	s.mu.Lock()
-	s.apiServed = &apiServed{generation: generation, files: cp}
-	s.mu.Unlock()
 }
 
 func materializeDefinition(dir string, files []api.DefinitionFile) error {
