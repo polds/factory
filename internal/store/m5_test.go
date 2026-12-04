@@ -134,7 +134,7 @@ func TestFailureClassBackfill(t *testing.T) {
 	ctx := context.Background()
 	applyThrough0005(t, h)
 
-	factoryID, agentID := h.seed(t)
+	factoryID, agentID := seedLegacy(t, h)
 	exitCode := func(n int) *int { return &n }
 	exit10 := insertPreM5Run(t, h, factoryID, agentID, preM5Run{
 		status: "failed", reason: "container_exit", exit: exitCode(10),
@@ -1320,6 +1320,51 @@ func TestFactorySummaryCounts(t *testing.T) {
 
 type classCase struct {
 	id, class, code string
+}
+
+// seedLegacy inserts a factory on a schema that stops before migration 0021.
+// ApplyDefinition requires the shared source table, so these migration
+// tests cannot use it.
+func seedLegacy(t *testing.T, h *harness) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	factoryID, err := store.NewID(store.PrefixFactory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defID, err := store.NewID(store.PrefixDefinition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentID, err := store.NewID(store.PrefixAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.raw.Exec(ctx, `
+		INSERT INTO factories (id, name, schema_version, definition_source)
+		VALUES ($1, 'acme', 'v1alpha1', 'local')`, factoryID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.raw.Exec(ctx, `
+		INSERT INTO definitions (id, factory_id, git_sha, status, spec_json)
+		VALUES ($1, $2, '', 'applied', '{}'::jsonb)`, defID, factoryID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.raw.Exec(ctx, `
+		UPDATE factories SET current_definition_id = $2 WHERE id = $1`, factoryID, defID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.raw.Exec(ctx, `
+		INSERT INTO runners (definition_id, factory_id, name, platform_json, instance_shape_json, setup_commands)
+		VALUES ($1, $2, 'local', '{}'::jsonb, '{}'::jsonb, '[]'::jsonb)`, defID, factoryID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.raw.Exec(ctx, `
+		INSERT INTO agents (id, factory_id, definition_id, name, agent_type, spec_json, runner_name)
+		VALUES ($1, $2, $3, 'implementer', 'IMPLEMENT', '{}'::jsonb, 'local')`, agentID, factoryID, defID); err != nil {
+		t.Fatal(err)
+	}
+	return factoryID, agentID
 }
 
 func applyThrough0005(t *testing.T, h *harness) {

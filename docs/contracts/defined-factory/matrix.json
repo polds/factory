@@ -137,8 +137,8 @@
       "fieldPath": "targetPin.headSha,targetPin.baseSha,targetPin.refSha",
       "baseline": {
         "file": "internal/server/assign.go",
-        "start": 238,
-        "end": 242,
+        "start": 242,
+        "end": 248,
         "anchor": "invocationCheckoutOverrides"
       },
       "decision": "Resolve the pull request head and base, or the ref, once. Checkout uses the pinned SHA, not the SHA written in the prompt.",
@@ -1377,8 +1377,8 @@
       "fieldPath": "name",
       "baseline": {
         "file": "internal/server/assign.go",
-        "start": 47,
-        "end": 53,
+        "start": 51,
+        "end": 57,
         "anchor": "not configured"
       },
       "decision": "Resolve allows only names on the allowlist. Other names fail closed.",
@@ -1413,8 +1413,8 @@
       "fieldPath": "path",
       "baseline": {
         "file": "internal/server/assign.go",
-        "start": 47,
-        "end": 53,
+        "start": 51,
+        "end": 57,
         "anchor": "not configured"
       },
       "decision": "A missing ref or an unsafe path is secret_ref_rejected.",
@@ -1431,8 +1431,8 @@
       "fieldPath": "retainedLiterals",
       "baseline": {
         "file": "internal/server/assign.go",
-        "start": 91,
-        "end": 94,
+        "start": 95,
+        "end": 99,
         "anchor": "OPENAI_API_KEY"
       },
       "decision": "Redaction keeps both the old and the new synthetic values through rotation, including MCP output.",
@@ -1485,8 +1485,8 @@
       "fieldPath": "dockerSocket,foreignCheckoutWrite",
       "baseline": {
         "file": "internal/server/assign.go",
-        "start": 185,
-        "end": 189,
+        "start": 193,
+        "end": 196,
         "anchor": "DockerImage"
       },
       "decision": "An untrusted task gets no Docker socket, no foreign checkout write, and no broad secret mount.",

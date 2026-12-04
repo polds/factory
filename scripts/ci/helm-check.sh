@@ -100,8 +100,23 @@ render_shared_operator_replicas() {
     rm -f "${out}"
     exit 1
   fi
-  if ! grep -q "replicas: 2" "${out}"; then
-    echo "shared store operator replicas=2: replicas were not rendered" >&2
+  if ! python3 - "${out}" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+found = False
+for doc in text.split("\n---\n"):
+    if "kind: Deployment" not in doc:
+        continue
+    if "app.kubernetes.io/component: control-plane" not in doc:
+        continue
+    found = True
+    if "replicas: 2\n" not in doc and not doc.endswith("replicas: 2"):
+        sys.exit("control plane deployment is missing replicas: 2")
+if not found:
+    sys.exit("control plane deployment was not rendered")
+PY
+  then
+    echo "shared store operator replicas=2: control plane replicas were not rendered" >&2
     rm -f "${out}"
     exit 1
   fi

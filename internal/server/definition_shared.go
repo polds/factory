@@ -193,25 +193,119 @@ func (s *Server) rememberLoaded(ctx context.Context, tree *definition.Tree, fac 
 	return nil
 }
 
-// snapshotFor returns the applied tree for one factory. It does not fall
-// back to another factory's tree.
-func (s *Server) snapshotFor(factoryID string) loaded {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.loadedBy != nil {
-		if row, ok := s.loadedBy[factoryID]; ok {
-			return row
+// appliedTreeCache is one factory's scheduler tree. definitionID and
+// generation are the stored row, so a re-apply on another replica is not
+// served from this pod's previous memory.
+type appliedTreeCache struct {
+	definitionID string
+	generation   int64
+	value        loaded
+}
+
+// snapshotFor loads the applied tree for one factory from the database.
+// A miss or a database error returns no tree. It does not use another
+// factory's tree, and an empty factory id is not filled from the single
+// in-memory snapshot. With no store, tests resolve only an exact factory id.
+func (s *Server) snapshotFor(ctx context.Context, factoryID string) (loaded, error) {
+	if factoryID == "" {
+		return loaded{}, nil
+	}
+	if s.store == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.loadedBy != nil {
+			if row, ok := s.loadedBy[factoryID]; ok {
+				return row, nil
+			}
 		}
+		if s.loaded.factory.ID == factoryID {
+			return s.loaded, nil
+		}
+		return loaded{}, nil
 	}
-	if s.loaded.factory.ID == factoryID || s.loaded.factory.Name == factoryID {
-		return s.loaded
+	snap, err := s.store.ReadAppliedSnapshot(ctx, factoryID)
+	if err != nil {
+		return loaded{}, err
 	}
-	// Unit tests set one tree and leave its factory id empty. A populated
-	// loadedBy means this id is a different factory, so it gets no tree.
-	if len(s.loadedBy) == 0 && s.loaded.tree != nil && s.loaded.factory.ID == "" {
-		return s.loaded
+	if snap.FactoryID != factoryID && snap.Name != factoryID {
+		return loaded{}, store.ErrNotFound
 	}
-	return loaded{}
+	s.mu.Lock()
+	cached, ok := s.treeCache[snap.FactoryID]
+	s.mu.Unlock()
+	if ok && cached.definitionID == snap.DefinitionID && cached.definitionID != "" && cached.generation == snap.Generation {
+		return cached.value, nil
+	}
+	next, err := s.materializeApplied(ctx, snap)
+	if err != nil {
+		return loaded{}, err
+	}
+	s.mu.Lock()
+	if s.treeCache == nil {
+		s.treeCache = map[string]appliedTreeCache{}
+	}
+	s.treeCache[snap.FactoryID] = appliedTreeCache{
+		definitionID: snap.DefinitionID,
+		generation:   snap.Generation,
+		value:        next,
+	}
+	s.mu.Unlock()
+	return next, nil
+}
+
+func (s *Server) materializeApplied(ctx context.Context, snap store.AppliedSnapshot) (loaded, error) {
+	if snap.Source.Kind == "" {
+		return loaded{}, errors.New("server: definition source is missing")
+	}
+	if len(snap.Files) == 0 {
+		return loaded{}, errors.New("server: applied definition has no files")
+	}
+	dir, err := os.MkdirTemp("", "factory-applied-")
+	if err != nil {
+		return loaded{}, err
+	}
+	files := make([]api.DefinitionFile, 0, len(snap.Files))
+	for _, file := range snap.Files {
+		files = append(files, api.DefinitionFile{Path: file.Path, Content: file.Content})
+	}
+	if err := materializeDefinition(dir, files); err != nil {
+		_ = os.RemoveAll(dir)
+		return loaded{}, err
+	}
+	tree, diags, loadErr := loadTree(dir)
+	if loadErr != nil || tree == nil || len(errorTexts(diags)) > 0 {
+		_ = os.RemoveAll(dir)
+		if loadErr != nil {
+			return loaded{}, loadErr
+		}
+		return loaded{}, fmt.Errorf("%w: stored definition is invalid", errDefinitionRejected)
+	}
+	fac, err := s.store.GetFactory(ctx, snap.FactoryID)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return loaded{}, err
+	}
+	agents, err := s.store.ListAgents(ctx, fac.ID)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return loaded{}, err
+	}
+	next := loaded{
+		tree:    tree,
+		factory: fac,
+		byName:  make(map[string]string, len(agents)),
+		byID:    make(map[string]boundAgent, len(agents)),
+		dir:     dir,
+	}
+	for _, agent := range agents {
+		spec, ok := tree.Agents[agent.Name]
+		if !ok {
+			continue
+		}
+		next.byName[agent.Name] = agent.ID
+		next.byID[agent.ID] = boundAgent{name: agent.Name, agent: spec, runner: tree.Runners[spec.Runner]}
+	}
+	return next, nil
 }
 
 func snapshotFilesJSON(dir string) (json.RawMessage, error) {

@@ -392,11 +392,14 @@ Shipped behavior where it differs from the sketch above:
 - **Replicas.** Applied definitions live in Postgres, one source record per
   factory, so both replicas of one install serve both factories. Operator
   mode may set `controlPlane.replicas` above 1. Chart-only mode still
-  defaults to 2 replicas. Rendering and process start still fail when
-  `operator.enabled` is set, `controlPlane.definitionStore` is not `shared`,
-  and either replicas is above 1 or autoscaling is on. The per-pod store is
-  not a multi-replica configuration. An empty image tag or `latest` still
-  fails the render.
+  defaults to 2 replicas. Helm rendering fails when `operator.enabled` is
+  set, `controlPlane.definitionStore` is not `shared`, and either replicas
+  is above 1 or autoscaling is on. The process does not see the replica
+  count; the chart is the guard. The per-pod store is not a multi-replica
+  configuration. An empty image tag or `latest` still fails the render.
+  A factory applied before migration `0021` has no source row. GET and PUT
+  for that factory fail closed until the operator re-applies it. That apply
+  copies the process source only when the row is still absent.
 - **Values.** `values.yaml` has a `worker:` image default and a `workers:` list.
   `terminationGracePeriodSeconds: 600` is the pod grace described above, not a
   600s process drain.

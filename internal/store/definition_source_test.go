@@ -72,6 +72,39 @@ func TestDefinitionSourceFixedAtCreate(t *testing.T) {
 	}
 }
 
+func TestReadAppliedSnapshotAmbiguous(t *testing.T) {
+	h := newHarness(t, true)
+	ctx := context.Background()
+	def := validDefinition()
+	def.DefaultSource = &store.DefinitionSource{Kind: store.SourcePath}
+	if _, err := h.st.ApplyDefinition(ctx, "alpha", def); err != nil {
+		t.Fatal(err)
+	}
+	alpha, err := h.st.GetFactory(ctx, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	betaID, err := store.NewID(store.PrefixFactory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.raw.Exec(ctx, `
+		INSERT INTO factories (id, name, schema_version, definition_source)
+		VALUES ($1, $2, 'v1alpha1', 'local')`, betaID, alpha.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.ReadAppliedSnapshot(ctx, alpha.ID); !errors.Is(err, store.ErrAmbiguousFactory) {
+		t.Fatalf("snapshot err %v", err)
+	}
+	if _, err := h.st.GetFactory(ctx, alpha.ID); !errors.Is(err, store.ErrAmbiguousFactory) {
+		t.Fatalf("factory err %v", err)
+	}
+	got, err := h.st.ReadAppliedSnapshot(ctx, "alpha")
+	if err != nil || got.FactoryID != alpha.ID {
+		t.Fatalf("name lookup %+v %v", got, err)
+	}
+}
+
 func TestStaleGenerationWritesNothing(t *testing.T) {
 	h := newHarness(t, true)
 	ctx := context.Background()

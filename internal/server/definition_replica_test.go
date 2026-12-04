@@ -15,6 +15,7 @@ import (
 
 	"github.com/polds/factory/internal/api"
 	"github.com/polds/factory/internal/client"
+	"github.com/polds/factory/internal/definition"
 	"github.com/polds/factory/internal/store"
 )
 
@@ -342,67 +343,61 @@ func TestDefinitionReadFailsClosedWithoutDatabase(t *testing.T) {
 	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
 		t.Skip("FACTORY_TEST_DATABASE_URL unset")
 	}
-	env := boot(t, bootOpts{})
+	env := boot(t, bootOpts{configure: func(cfg *Config) {
+		cfg.DefinitionSource = "api"
+	}})
 	env.srv.setAPIServed(9, []api.DefinitionFile{{
 		Path:    "factory.yaml",
 		Content: "name: m2\nmemory-only-tree\n",
 	}})
+	view, err := env.srv.Definition(context.Background(), "m2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(definitionText(view.Files), "memory-only-tree") {
+		t.Fatal("memory copy was served")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	view, err := env.srv.Definition(ctx, "m2")
+	view, err = env.srv.Definition(ctx, "m2")
 	if err == nil {
-		t.Fatalf("served %+v from memory", view.Files)
+		t.Fatalf("served %+v without a database", view.Files)
 	}
-	if strings.Contains(fileSig(view.Files), "memory-only-tree") {
+	if strings.Contains(definitionText(view.Files), "memory-only-tree") {
 		t.Fatal("memory copy was served")
 	}
 }
 
-func TestOperatorReplicasRequireSharedStore(t *testing.T) {
+func definitionText(files []api.DefinitionFile) string {
+	var b strings.Builder
+	for _, file := range files {
+		b.WriteString(file.Path)
+		b.WriteByte('\n')
+		b.WriteString(file.Content)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func TestOperatorReplicaGuardIsHelm(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	base := Config{
-		DatabaseURL:    "postgres://127.0.0.1:1/factory?sslmode=disable",
-		APIKey:         "k",
-		WorkerAPIKey:   "w",
-		DefinitionPath: t.TempDir(),
+	// factoryd does not learn the chart replica count. Open must not invent
+	// that failure; helm-check refuses the per-pod render.
+	cfg := Config{
+		DatabaseURL:             "postgres://127.0.0.1:1/factory?sslmode=disable",
+		APIKey:                  "k",
+		WorkerAPIKey:            "w",
+		DefinitionPath:          t.TempDir(),
+		DefinitionSource:        "api",
+		DefinitionStore:         "pod",
+		ControlPlaneReplicas:    2,
+		ControlPlaneAutoscaling: true,
 	}
-	refused := func(cfg Config) {
-		t.Helper()
-		_, err := Open(ctx, cfg)
-		if err == nil || !strings.Contains(err.Error(), "operator.enabled needs controlPlane.replicas=1 (API-backed definitions are per pod)") {
-			t.Fatalf("config %+v err %v", cfg.DefinitionStore, err)
-		}
+	_, err := Open(ctx, cfg)
+	if err != nil && strings.Contains(err.Error(), "controlPlane.replicas=1") {
+		t.Fatal(err)
 	}
-	allowed := func(cfg Config) {
-		t.Helper()
-		_, err := Open(ctx, cfg)
-		if err != nil && strings.Contains(err.Error(), "controlPlane.replicas=1") {
-			t.Fatal(err)
-		}
-	}
-	podAPI := base
-	podAPI.DefinitionSource = "api"
-	podAPI.DefinitionStore = "pod"
-	podAPI.ControlPlaneReplicas = 2
-	refused(podAPI)
-	podAuto := podAPI
-	podAuto.ControlPlaneReplicas = 1
-	podAuto.ControlPlaneAutoscaling = true
-	refused(podAuto)
-	podOne := podAPI
-	podOne.ControlPlaneReplicas = 1
-	podOne.ControlPlaneAutoscaling = false
-	allowed(podOne)
-	shared := podAPI
-	shared.DefinitionStore = "shared"
-	shared.ControlPlaneReplicas = 2
-	shared.ControlPlaneAutoscaling = false
-	allowed(shared)
-	chart := base
-	chart.DefinitionStore = "pod"
-	chart.ControlPlaneReplicas = 2
-	allowed(chart)
 }
 
 func openReplica(t *testing.T, primary *env) *env {
@@ -546,6 +541,169 @@ func (c *urlCloner) Clone(_ context.Context, url, _, dest string) (string, error
 		}
 	}
 	return tree.sha, nil
+}
+
+func TestReplicaSchedulesStoredFactory(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Skip("FACTORY_TEST_DATABASE_URL unset")
+	}
+	a := boot(t, bootOpts{
+		definition: func(t *testing.T) string { return t.TempDir() },
+		configure: func(cfg *Config) {
+			cfg.DefinitionSource = "api"
+			appMode(t)(cfg)
+		},
+	})
+	b := openReplica(t, a)
+	first := secretFactoryFiles("alpha", "OLD_SECRET")
+	if _, err := a.factoryClient().PushDefinition(context.Background(), "alpha", api.DefinitionPushRequest{
+		Generation: 1, Files: first,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := b.srv.store.ReadAppliedSnapshot(context.Background(), "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.srv.cfg.FactorySecrets = map[string]map[string]string{
+		snap.FactoryID: {"OLD_SECRET": "old-value", "NEW_SECRET": ""},
+	}
+	// An empty value must not count as configured. Drop NEW until the re-apply.
+	delete(b.srv.cfg.FactorySecrets[snap.FactoryID], "NEW_SECRET")
+	loaded, err := b.srv.snapshotFor(context.Background(), snap.FactoryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentID := loaded.byName["implementer"]
+	env, err := b.srv.taskEnv(context.Background(), store.Run{
+		ID: "run_old", FactoryID: snap.FactoryID, Prompt: "old",
+	}, loaded.byID[agentID])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env["OLD_SECRET"] != "old-value" {
+		t.Fatalf("replica B did not schedule the stored secret %q", env["OLD_SECRET"])
+	}
+	second := secretFactoryFiles("alpha", "NEW_SECRET")
+	if _, err := a.factoryClient().PushDefinition(context.Background(), "alpha", api.DefinitionPushRequest{
+		Generation: 2, Files: second,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = b.srv.snapshotFor(context.Background(), snap.FactoryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentID = loaded.byName["implementer"]
+	_, err = b.srv.taskEnv(context.Background(), store.Run{
+		ID: "run_new", FactoryID: snap.FactoryID, Prompt: "new",
+	}, loaded.byID[agentID])
+	if err == nil || !strings.Contains(err.Error(), "NEW_SECRET") {
+		t.Fatalf("re-apply secret err %v", err)
+	}
+}
+
+func TestRestartSchedulesEveryStoredFactory(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Skip("FACTORY_TEST_DATABASE_URL unset")
+	}
+	a := boot(t, bootOpts{
+		definition: func(t *testing.T) string { return t.TempDir() },
+		configure: func(cfg *Config) {
+			cfg.DefinitionSource = "api"
+			appMode(t)(cfg)
+		},
+	})
+	if _, err := a.factoryClient().PushDefinition(context.Background(), "alpha", api.DefinitionPushRequest{
+		Generation: 1, Files: secretFactoryFiles("alpha", "ALPHA_SECRET"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.factoryClient().PushDefinition(context.Background(), "beta", api.DefinitionPushRequest{
+		Generation: 1, Files: secretFactoryFiles("beta", "BETA_SECRET"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := openReplica(t, a)
+	if err := b.srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b = openReplica(t, a)
+	for _, name := range []string{"alpha", "beta"} {
+		snap, err := b.srv.store.ReadAppliedSnapshot(context.Background(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := b.srv.snapshotFor(context.Background(), snap.FactoryID)
+		if err != nil {
+			t.Fatalf("%s %v", name, err)
+		}
+		if loaded.factory.Name != name || loaded.byName["implementer"] == "" {
+			t.Fatalf("%s loaded %+v", name, loaded.factory)
+		}
+	}
+}
+
+func TestPollerDoesNotApplyReplacedSource(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Skip("FACTORY_TEST_DATABASE_URL unset")
+	}
+	cloner := newURLCloner()
+	env := boot(t, bootOpts{
+		gitURL:      "https://process.example/default.git",
+		gitRef:      "main",
+		gitInterval: time.Hour,
+		gitCloner:   cloner,
+		configure: func(cfg *Config) {
+			cfg.DefinitionGitProductionRef = "main"
+			appMode(t)(cfg)
+		},
+	})
+	files := namedFactoryFiles("alpha", "alpha-1")
+	applyGit(t, env, "alpha", "https://alpha.example/alpha.git", "main", "main", files)
+	before := appliedDigest(t, env, "alpha")
+	snap, err := env.srv.store.ReadAppliedSnapshot(context.Background(), "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.raw.Exec(context.Background(), `
+		UPDATE factory_definition_sources
+		SET git_url = 'https://alpha.example/other.git'
+		WHERE factory_id = $1`, snap.FactoryID); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, file := range namedFactoryFiles("alpha", "stolen") {
+		if err := writeCloneFile(dir, file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env.srv.onFactorySync(snap.FactoryID, "alpha", store.DefinitionSource{
+		Kind: store.SourceGit, GitURL: "https://alpha.example/alpha.git", GitRef: "main", ProductionRef: "main",
+	}, dir, "abc", true, nil, nil)
+	if got := appliedDigest(t, env, "alpha"); got != before {
+		t.Fatalf("stale poller wrote %s -> %s", before, got)
+	}
+}
+
+func TestBlankFactoryIDDoesNotBorrowTree(t *testing.T) {
+	s := &Server{loaded: loaded{tree: &definition.Tree{
+		Factory: definition.Factory{Secrets: []string{"OLD_SECRET"}},
+	}}}
+	got, err := s.snapshotFor(context.Background(), "fac_other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.tree != nil {
+		t.Fatal("blank factory id lent its tree to another id")
+	}
+}
+
+func secretFactoryFiles(name, secret string) []api.DefinitionFile {
+	files := namedFactoryFiles(name, secret)
+	files[0].Content = strings.Replace(files[0].Content, "GH_TOKEN", secret, 1)
+	files[2].Content = strings.Replace(files[2].Content, "NPM_TOKEN", secret, 1)
+	return files
 }
 
 func writeCloneFile(dest string, file api.DefinitionFile) error {

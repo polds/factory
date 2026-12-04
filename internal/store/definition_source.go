@@ -57,60 +57,77 @@ type SnapshotFile struct {
 	Content string `json:"content"`
 }
 
+// ErrAmbiguousFactory is returned when a key matches one factory's id and
+// another factory's name. The read does not choose either row.
+var ErrAmbiguousFactory = errors.New("store: factory reference is ambiguous")
+
 // AppliedSnapshot is the definition a replica serves from the database.
 type AppliedSnapshot struct {
-	FactoryID  string
-	Name       string
-	Source     DefinitionSource
-	GitSHA     string
-	Digest     string
-	Generation int64
-	Files      []SnapshotFile
+	FactoryID    string
+	Name         string
+	DefinitionID string
+	Source       DefinitionSource
+	GitSHA       string
+	Digest       string
+	Generation   int64
+	Files        []SnapshotFile
 }
 
 // ReadAppliedSnapshot loads the applied tree and its source. A missing
 // factory is ErrNotFound. A database error is returned as-is so the caller
 // does not serve a memory copy.
 func (s *Store) ReadAppliedSnapshot(ctx context.Context, nameOrID string) (AppliedSnapshot, error) {
-	var snap AppliedSnapshot
-	var kind, url, ref, subdir, prod *string
-	var files []byte
-	err := s.pool.QueryRow(ctx, `
-		SELECT f.id, f.name,
+	rows, err := s.pool.Query(ctx, `
+		SELECT f.id, f.name, COALESCE(f.current_definition_id, ''),
 		       s.kind, s.git_url, s.git_ref, s.git_subdir, s.production_ref,
 		       COALESCE(d.git_sha, ''), COALESCE(d.digest, ''), COALESCE(d.generation, 0),
 		       COALESCE(d.files_json, '[]'::jsonb)
 		FROM factories f
 		LEFT JOIN factory_definition_sources s ON s.factory_id = f.id
 		LEFT JOIN definitions d ON d.id = f.current_definition_id
-		WHERE f.id = $1 OR f.name = $1
-		ORDER BY CASE WHEN f.id = $1 THEN 0 ELSE 1 END
-		LIMIT 1`, nameOrID).Scan(
-		&snap.FactoryID, &snap.Name,
-		&kind, &url, &ref, &subdir, &prod,
-		&snap.GitSHA, &snap.Digest, &snap.Generation, &files,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return AppliedSnapshot{}, ErrNotFound
-	}
+		WHERE f.id = $1 OR f.name = $1`, nameOrID)
 	if err != nil {
 		return AppliedSnapshot{}, fmt.Errorf("store: read definition: %w", err)
 	}
-	if kind != nil {
-		snap.Source = DefinitionSource{
-			Kind: *kind, GitURL: deref(url), GitRef: deref(ref),
-			GitSubdir: deref(subdir), ProductionRef: deref(prod),
+	defer rows.Close()
+	var found []AppliedSnapshot
+	for rows.Next() {
+		var snap AppliedSnapshot
+		var kind, url, ref, subdir, prod *string
+		var files []byte
+		if err := rows.Scan(
+			&snap.FactoryID, &snap.Name, &snap.DefinitionID,
+			&kind, &url, &ref, &subdir, &prod,
+			&snap.GitSHA, &snap.Digest, &snap.Generation, &files,
+		); err != nil {
+			return AppliedSnapshot{}, fmt.Errorf("store: read definition: %w", err)
 		}
-	}
-	if len(files) > 0 {
-		if err := json.Unmarshal(files, &snap.Files); err != nil {
-			return AppliedSnapshot{}, fmt.Errorf("store: read definition files: %w", err)
+		if kind != nil {
+			snap.Source = DefinitionSource{
+				Kind: *kind, GitURL: deref(url), GitRef: deref(ref),
+				GitSubdir: deref(subdir), ProductionRef: deref(prod),
+			}
 		}
+		if len(files) > 0 {
+			if err := json.Unmarshal(files, &snap.Files); err != nil {
+				return AppliedSnapshot{}, fmt.Errorf("store: read definition files: %w", err)
+			}
+		}
+		if snap.Files == nil {
+			snap.Files = []SnapshotFile{}
+		}
+		found = append(found, snap)
 	}
-	if snap.Files == nil {
-		snap.Files = []SnapshotFile{}
+	if err := rows.Err(); err != nil {
+		return AppliedSnapshot{}, fmt.Errorf("store: read definition: %w", err)
 	}
-	return snap, nil
+	if len(found) == 0 {
+		return AppliedSnapshot{}, ErrNotFound
+	}
+	if len(found) > 1 {
+		return AppliedSnapshot{}, ErrAmbiguousFactory
+	}
+	return found[0], nil
 }
 
 // ListGitSources returns every factory whose stored source is git.
@@ -236,21 +253,6 @@ func columnSource(kind string) string {
 	default:
 		return "local"
 	}
-}
-
-func definitionSourceReady(ctx context.Context, tx pgx.Tx) (bool, error) {
-	var ready bool
-	err := tx.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM information_schema.tables
-			WHERE table_schema = current_schema()
-			  AND table_name = 'factory_definition_sources'
-		)`).Scan(&ready)
-	if err != nil {
-		return false, fmt.Errorf("store: definition source: %w", err)
-	}
-	return ready, nil
 }
 
 func deref(v *string) string {

@@ -65,8 +65,12 @@ func (s *Server) intakeAutomation(ctx context.Context, runID string) (definition
 		}
 		return definition.Automation{}, false
 	}
-	snap := s.snapshot()
-	if snap.tree == nil {
+	var factoryID string
+	if err := s.db.QueryRow(ctx, `SELECT factory_id FROM runs WHERE id = $1`, runID).Scan(&factoryID); err != nil {
+		return definition.Automation{}, false
+	}
+	snap, err := s.snapshotFor(ctx, factoryID)
+	if err != nil || snap.tree == nil {
 		return definition.Automation{}, false
 	}
 	auto, ok := snap.tree.Automations[names[0]]
@@ -84,8 +88,8 @@ func (s *Server) boundForRun(ctx context.Context, run store.Run, bound boundAgen
 	if !ok || auto.Runner == "" {
 		return bound
 	}
-	snap := s.snapshotFor(run.FactoryID)
-	if snap.tree == nil {
+	snap, snapErr := s.snapshotFor(ctx, run.FactoryID)
+	if snapErr != nil || snap.tree == nil {
 		return bound
 	}
 	runner, ok := snap.tree.Runners[auto.Runner]

@@ -62,7 +62,11 @@ func (s *Server) schedule(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		bound, ok := s.scheduleBound(ctx, s.snapshotFor(run.FactoryID), run)
+		snap, snapErr := s.snapshotFor(ctx, run.FactoryID)
+		if snapErr != nil || snap.tree == nil {
+			continue
+		}
+		bound, ok := s.scheduleBound(ctx, snap, run)
 		if !ok {
 			continue
 		}
@@ -77,7 +81,11 @@ func (s *Server) pending(ctx context.Context, runs []store.Run) ([]scheduler.Pen
 		if run.CancelRequested {
 			continue
 		}
-		item, ok := s.toPending(ctx, run, s.snapshotFor(run.FactoryID))
+		snap, snapErr := s.snapshotFor(ctx, run.FactoryID)
+		if snapErr != nil || snap.tree == nil {
+			continue
+		}
+		item, ok := s.toPending(ctx, run, snap)
 		if !ok {
 			continue
 		}
@@ -90,7 +98,11 @@ func (s *Server) pending(ctx context.Context, runs []store.Run) ([]scheduler.Pen
 func (s *Server) asPending(ctx context.Context, runs []store.Run) []scheduler.Pending {
 	out := make([]scheduler.Pending, 0, len(runs))
 	for _, run := range runs {
-		item, ok := s.toPending(ctx, run, s.snapshotFor(run.FactoryID))
+		snap, snapErr := s.snapshotFor(ctx, run.FactoryID)
+		if snapErr != nil || snap.tree == nil {
+			continue
+		}
+		item, ok := s.toPending(ctx, run, snap)
 		if ok {
 			out = append(out, item)
 		}

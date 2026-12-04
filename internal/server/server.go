@@ -191,11 +191,10 @@ type Server struct {
 	counters      scheduler.Counters
 
 	loaded loaded
-	// loadedBy is the applied tree for each factory. The scheduler reads
-	// the run's factory from this map, so a secret declared on one factory
-	// is checked there and is not skipped because another factory was
-	// applied first.
+	// loadedBy holds trees for tests and the process that just applied.
+	// The scheduler reloads from the stored snapshot instead of this map.
 	loadedBy  map[string]loaded
+	treeCache map[string]appliedTreeCache
 	live      map[string]execRec
 	byRun     map[string]string
 	idleSince map[string]time.Time
@@ -483,16 +482,6 @@ func normalize(cfg Config) (Config, error) {
 		cfg.DefinitionStore = "pod"
 	default:
 		return Config{}, fmt.Errorf("server: FACTORY_DEFINITION_STORE %q is invalid", cfg.DefinitionStore)
-	}
-	// Operator mode serves API definitions. More than one replica on the
-	// per-pod store would split those definitions, so start fails closed.
-	// Chart-only mode does not set DefinitionSource to api and may keep
-	// two replicas.
-	if cfg.DefinitionStore != "shared" &&
-		strings.EqualFold(strings.TrimSpace(cfg.DefinitionSource), "api") &&
-		strings.TrimSpace(cfg.DefinitionGitURL) == "" &&
-		(cfg.ControlPlaneReplicas > 1 || cfg.ControlPlaneAutoscaling) {
-		return Config{}, errors.New("operator.enabled needs controlPlane.replicas=1 (API-backed definitions are per pod)")
 	}
 	if cfg.DefinitionGitURL != "" {
 		if cfg.DefinitionGitRef == "" {

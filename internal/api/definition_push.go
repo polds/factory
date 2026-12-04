@@ -101,6 +101,12 @@ func (h *handler) handlePutDefinition(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, http.StatusConflict, "factory definition is git-backed")
 			return
 		}
+		// Two replicas can create the same factory with different sources.
+		// The store rejects the second source; that race is a 409, not a 500.
+		if errors.Is(err, ErrSecondDefinitionSource) {
+			writeProblem(w, http.StatusConflict, "factory definition source is fixed")
+			return
+		}
 		h.writeBackendErr(w, err)
 		return
 	}
