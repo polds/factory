@@ -677,8 +677,8 @@
       "fieldPath": "taskId,assignee,blockerIds,activationId,executionId",
       "baseline": {
         "file": "internal/store/types.go",
-        "start": 715,
-        "end": 728,
+        "start": 730,
+        "end": 743,
         "anchor": "ActivationID"
       },
       "decision": "Task, assignee, blockers, activation, and execution are distinct identities.",
@@ -731,8 +731,8 @@
       "fieldPath": "body",
       "baseline": {
         "file": "internal/store/types.go",
-        "start": 697,
-        "end": 700,
+        "start": 713,
+        "end": 715,
         "anchor": "NativeBodyCap"
       },
       "decision": "Inbox and comment bodies are at most 8192 bytes. DeliveryBodyCap is 256 KiB (256 << 10). maxBodyBytes is 1 MiB. Neither constant is 8192.",

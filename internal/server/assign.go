@@ -33,7 +33,7 @@ func (s *Server) taskEnv(ctx context.Context, run store.Run, bound boundAgent) (
 	}
 	bound = prepared.bound
 	factorySecrets := []string(nil)
-	if tree := s.snapshot().tree; tree != nil {
+	if tree := s.snapshotFor(run.FactoryID).tree; tree != nil {
 		factorySecrets = tree.Factory.Secrets
 	}
 	agentSecrets := bound.agent.Secrets

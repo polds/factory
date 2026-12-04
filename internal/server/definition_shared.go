@@ -172,14 +172,46 @@ func (s *Server) rememberLoaded(ctx context.Context, tree *definition.Tree, fac 
 	}
 	s.mu.Lock()
 	prev := s.loaded.dir
-	if s.loaded.factory.Name == "" || s.loaded.factory.Name == tree.Factory.Name {
-		s.loaded = next
+	if s.loadedBy == nil {
+		s.loadedBy = map[string]loaded{}
+	}
+	s.loadedBy[fac.ID] = next
+	// The default snapshot follows the apply so a single-factory process
+	// still sees the tree it just published. Other factories stay in loadedBy.
+	s.loaded = next
+	used := false
+	for _, row := range s.loadedBy {
+		if row.dir == prev {
+			used = true
+			break
+		}
 	}
 	s.mu.Unlock()
-	if prev != "" && prev != dir && prev != s.cfg.DefinitionPath && s.loaded.dir == dir {
+	if !used && prev != "" && prev != dir && prev != s.cfg.DefinitionPath {
 		_ = os.RemoveAll(prev)
 	}
 	return nil
+}
+
+// snapshotFor returns the applied tree for one factory. It does not fall
+// back to another factory's tree.
+func (s *Server) snapshotFor(factoryID string) loaded {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadedBy != nil {
+		if row, ok := s.loadedBy[factoryID]; ok {
+			return row
+		}
+	}
+	if s.loaded.factory.ID == factoryID || s.loaded.factory.Name == factoryID {
+		return s.loaded
+	}
+	// Unit tests set one tree and leave its factory id empty. A populated
+	// loadedBy means this id is a different factory, so it gets no tree.
+	if len(s.loadedBy) == 0 && s.loaded.tree != nil && s.loaded.factory.ID == "" {
+		return s.loaded
+	}
+	return loaded{}
 }
 
 func snapshotFilesJSON(dir string) (json.RawMessage, error) {

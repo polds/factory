@@ -84,7 +84,7 @@ func (s *Server) boundForRun(ctx context.Context, run store.Run, bound boundAgen
 	if !ok || auto.Runner == "" {
 		return bound
 	}
-	snap := s.snapshot()
+	snap := s.snapshotFor(run.FactoryID)
 	if snap.tree == nil {
 		return bound
 	}

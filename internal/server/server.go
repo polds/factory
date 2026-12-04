@@ -190,7 +190,12 @@ type Server struct {
 	countersMu    sync.Mutex
 	counters      scheduler.Counters
 
-	loaded    loaded
+	loaded loaded
+	// loadedBy is the applied tree for each factory. The scheduler reads
+	// the run's factory from this map, so a secret declared on one factory
+	// is checked there and is not skipped because another factory was
+	// applied first.
+	loadedBy  map[string]loaded
 	live      map[string]execRec
 	byRun     map[string]string
 	idleSince map[string]time.Time
@@ -372,6 +377,7 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		wake:                make(chan struct{}, 1),
 		steerWake:           make(chan struct{}, 1),
 		live:                map[string]execRec{},
+		loadedBy:            map[string]loaded{},
 		byRun:               map[string]string{},
 		idleSince:           map[string]time.Time{},
 		grace:               map[string]*time.Timer{},
