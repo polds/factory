@@ -49,18 +49,21 @@ func (s *Server) schedule(ctx context.Context) {
 		s.log.Error("list assigned", "err", err)
 		return
 	}
-	snap := s.snapshot()
 	held := s.suspendedSnapshot()
-	pending, byID := s.pending(ctx, queued, snap)
+	pending, byID := s.pending(ctx, queued)
 	var inflight []scheduler.Pending
 	// A suspended run keeps its execution and stays out of the worker slot
 	// and the factory and agent caps.
-	inflight = append(inflight, s.asPending(ctx, withoutSuspended(running, held), snap)...)
-	inflight = append(inflight, s.asPending(ctx, withoutSuspended(assigned, held), snap)...)
+	inflight = append(inflight, s.asPending(ctx, withoutSuspended(running, held))...)
+	inflight = append(inflight, s.asPending(ctx, withoutSuspended(assigned, held))...)
 	workers := s.candidates(now)
 	for _, asg := range scheduler.Plan(now, pending, workers, inflight, defaultCaps()) {
 		run, ok := byID[asg.RunID]
 		if !ok {
+			continue
+		}
+		snap, snapErr := s.snapshotFor(ctx, run.FactoryID)
+		if snapErr != nil || snap.tree == nil {
 			continue
 		}
 		bound, ok := s.scheduleBound(ctx, snap, run)
@@ -71,11 +74,15 @@ func (s *Server) schedule(ctx context.Context) {
 	}
 }
 
-func (s *Server) pending(ctx context.Context, runs []store.Run, snap loaded) ([]scheduler.Pending, map[string]store.Run) {
+func (s *Server) pending(ctx context.Context, runs []store.Run) ([]scheduler.Pending, map[string]store.Run) {
 	out := make([]scheduler.Pending, 0, len(runs))
 	byID := make(map[string]store.Run, len(runs))
 	for _, run := range runs {
 		if run.CancelRequested {
+			continue
+		}
+		snap, snapErr := s.snapshotFor(ctx, run.FactoryID)
+		if snapErr != nil || snap.tree == nil {
 			continue
 		}
 		item, ok := s.toPending(ctx, run, snap)
@@ -88,9 +95,13 @@ func (s *Server) pending(ctx context.Context, runs []store.Run, snap loaded) ([]
 	return out, byID
 }
 
-func (s *Server) asPending(ctx context.Context, runs []store.Run, snap loaded) []scheduler.Pending {
+func (s *Server) asPending(ctx context.Context, runs []store.Run) []scheduler.Pending {
 	out := make([]scheduler.Pending, 0, len(runs))
 	for _, run := range runs {
+		snap, snapErr := s.snapshotFor(ctx, run.FactoryID)
+		if snapErr != nil || snap.tree == nil {
+			continue
+		}
 		item, ok := s.toPending(ctx, run, snap)
 		if ok {
 			out = append(out, item)

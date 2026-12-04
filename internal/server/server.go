@@ -148,6 +148,7 @@ type Server struct {
 	db          *pgxpool.Pool
 	leader      *pgx.Conn
 	leaderMu    sync.Mutex
+	leaderScope string
 	session     *pgx.Conn
 	sessionID   string
 	sessionHeld bool
@@ -169,19 +170,24 @@ type Server struct {
 	gitSHA    string
 	mu        sync.Mutex
 	publishMu sync.Mutex
-	// apiServed is the last complete definition tree an API-backed factory
-	// is serving. Readers take the pointer under mu and do not mutate it.
-	apiServed *apiServed
 	// beforeAPISwap, when set, runs after the new tree is durable and
-	// before apiServed moves. Tests hold it so a concurrent GET still
-	// observes the previous complete tree.
+	// before the on-disk boot directory moves. Tests hold it so a
+	// concurrent GET still observes the previous tree.
 	beforeAPISwap func()
-	leaseMu       sync.Mutex
-	scheduleMu    sync.Mutex
-	countersMu    sync.Mutex
-	counters      scheduler.Counters
+	// afterApplyBeforeSeed runs after this apply has committed and before
+	// the scheduler cache is seeded. Tests use it to commit another
+	// replica's definition in that gap.
+	afterApplyBeforeSeed func()
+	leaseMu              sync.Mutex
+	scheduleMu           sync.Mutex
+	countersMu           sync.Mutex
+	counters             scheduler.Counters
 
-	loaded    loaded
+	loaded loaded
+	// loadedBy holds trees for tests and the process that just applied.
+	// The scheduler reloads from the stored snapshot instead of this map.
+	loadedBy  map[string]loaded
+	treeCache map[string]appliedTreeCache
 	live      map[string]execRec
 	byRun     map[string]string
 	idleSince map[string]time.Time
@@ -341,6 +347,19 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		st.Close()
 		return nil, fmt.Errorf("server: session: %w", err)
 	}
+	// The connection's search_path, including options=-c and keyword DSNs.
+	// Parsing the URL misses those and would put every such pod on one lock.
+	var leaderScope string
+	if err := leader.QueryRow(ctx, `SELECT current_schema()`).Scan(&leaderScope); err != nil {
+		_ = session.Close(ctx)
+		_ = leader.Close(ctx)
+		pool.Close()
+		st.Close()
+		return nil, fmt.Errorf("server: leader schema: %w", err)
+	}
+	if leaderScope == "" {
+		leaderScope = "public"
+	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	bridge := outbound.NewBridge()
@@ -352,6 +371,7 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		bridge:              bridge,
 		db:                  pool,
 		leader:              leader,
+		leaderScope:         leaderScope,
 		session:             session,
 		sessionID:           sessionID,
 		sessionHeld:         true,
@@ -363,6 +383,7 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		wake:                make(chan struct{}, 1),
 		steerWake:           make(chan struct{}, 1),
 		live:                map[string]execRec{},
+		loadedBy:            map[string]loaded{},
 		byRun:               map[string]string{},
 		idleSince:           map[string]time.Time{},
 		grace:               map[string]*time.Timer{},
@@ -390,13 +411,11 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		_ = s.Close()
 		return nil, err
 	}
-	// Scheduler loops, the session watch, the dispatcher, and the cron ticker.
-	// Sampler and improvement loops start only when their interval is positive
-	// so existing tests that leave the field zero do not grow a goroutine.
-	loops := 6
-	if cfg.DefinitionGitURL != "" {
-		loops++
-	}
+	// Scheduler loops, the session watch, the dispatcher, the cron ticker,
+	// and the per-factory definition poller supervisor. Sampler and
+	// improvement loops start only when their interval is positive so
+	// existing tests that leave the field zero do not grow a goroutine.
+	loops := 7
 	if cfg.SamplerInterval > 0 {
 		loops++
 	}
@@ -410,9 +429,7 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 	go s.watchSession()
 	go s.dispatchLoop()
 	go s.cronLoop()
-	if cfg.DefinitionGitURL != "" {
-		go s.defsyncLoop()
-	}
+	go s.defsyncLoop()
 	if cfg.SamplerInterval > 0 {
 		go s.sampleLoop()
 	}
@@ -550,7 +567,7 @@ func (s *Server) Close() error {
 		s.leaderMu.Lock()
 		if s.leader != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			if _, err := s.leader.Exec(ctx, `SELECT pg_advisory_unlock($1::int4, $2::int4)`, leaderLockClass, leaderLockObj); err != nil && s.log != nil {
+			if err := s.unlockLeader(ctx); err != nil && s.log != nil {
 				s.log.Debug("leader unlock", "err", err)
 			}
 			if err := s.leader.Close(ctx); err != nil && s.log != nil {

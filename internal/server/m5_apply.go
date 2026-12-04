@@ -19,7 +19,19 @@ import (
 )
 
 type uploadedTree struct {
-	Files []uploadedFile `json:"files"`
+	Files  []uploadedFile  `json:"files"`
+	Source *uploadedSource `json:"source,omitempty"`
+}
+
+// uploadedSource is the optional source on a definition apply. Absent means
+// the factory omits a source. The process default is copied only then, and
+// only when the factory does not already have one.
+type uploadedSource struct {
+	Kind          string `json:"kind"`
+	URL           string `json:"url"`
+	Ref           string `json:"ref"`
+	Subdir        string `json:"subdir"`
+	ProductionRef string `json:"productionRef"`
 }
 
 type uploadedFile struct {
@@ -71,11 +83,28 @@ func (s *Server) ApplyDefinitionTree(ctx context.Context, factoryID string, tree
 		return api.DefinitionRef{}, nil, err
 	}
 	fac, err := s.factory(ctx, factoryID)
-	if err != nil {
+	missing := errors.Is(err, api.ErrNotFound)
+	if err != nil && !missing {
 		return api.DefinitionRef{}, nil, err
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
+		if missing {
+			return api.DefinitionRef{}, nil, err
+		}
 		return s.ApplyDefinition(ctx, factoryID)
+	}
+	uploaded, ok := parseUploadedTree(body)
+	if !ok {
+		return api.DefinitionRef{}, []api.Diagnostic{{
+			File:     "files",
+			Line:     1,
+			Severity: definition.SeverityError,
+			Message:  "definition body must be a files object",
+		}}, nil
+	}
+	explicit, err := parseExplicitSource(uploaded.Source)
+	if err != nil {
+		return api.DefinitionRef{}, nil, err
 	}
 	loaded, diags, dir, err := materializeTree(body)
 	if loaded == nil || len(errorTexts(diags)) > 0 {
@@ -87,7 +116,11 @@ func (s *Server) ApplyDefinitionTree(ctx context.Context, factoryID string, tree
 		}
 		return api.DefinitionRef{}, toDiagnostics(diags), nil
 	}
-	if loaded.Factory.Name != fac.Name {
+	want := factoryID
+	if !missing {
+		want = fac.Name
+	}
+	if loaded.Factory.Name != want {
 		if dir != "" {
 			_ = os.RemoveAll(dir)
 		}
@@ -98,6 +131,7 @@ func (s *Server) ApplyDefinitionTree(ctx context.Context, factoryID string, tree
 			Message:  "definition name does not match factory",
 		}}, nil
 	}
+	ctx = withApplyOptions(ctx, applyOptions{explicit: explicit})
 	id, err := s.applyTreeDir(ctx, loaded, dir)
 	if err != nil {
 		// applyTreeDir publishes dir before syncDefinition. Deleting it
@@ -107,13 +141,21 @@ func (s *Server) ApplyDefinitionTree(ctx context.Context, factoryID string, tree
 		}
 		return api.DefinitionRef{}, toDiagnostics(diags), err
 	}
-	if err := installDefinitionDir(dir, s.cfg.DefinitionPath); err != nil {
-		return api.DefinitionRef{}, toDiagnostics(diags), err
-	}
-	if dir != s.cfg.DefinitionPath {
-		s.mu.Lock()
-		s.loaded.dir = s.cfg.DefinitionPath
-		s.mu.Unlock()
+	boot := factoryDeclaredName(s.cfg.DefinitionPath)
+	if boot == "" || boot == loaded.Factory.Name {
+		if err := installDefinitionDir(dir, s.cfg.DefinitionPath); err != nil {
+			return api.DefinitionRef{}, toDiagnostics(diags), err
+		}
+		if dir != s.cfg.DefinitionPath {
+			s.mu.Lock()
+			if s.loaded.factory.Name == loaded.Factory.Name {
+				s.loaded.dir = s.cfg.DefinitionPath
+			}
+			s.mu.Unlock()
+			_ = os.RemoveAll(dir)
+		}
+	} else if dir != "" && dir != s.cfg.DefinitionPath && s.snapshot().dir != dir {
+		// Another factory's tree is in the database. The boot directory stays.
 		_ = os.RemoveAll(dir)
 	}
 	return api.DefinitionRef{ID: id}, toDiagnostics(diags), nil

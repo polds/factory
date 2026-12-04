@@ -12,7 +12,7 @@ func TestRequestRejectedMigration(t *testing.T) {
 	h := newHarness(t, false)
 	ctx := context.Background()
 	applyThrough0005(t, h)
-	factoryID, agentID := h.seed(t)
+	factoryID, agentID := seedLegacy(t, h)
 	exitCode := func(n int) *int { return &n }
 
 	noExit := insertPreM5Run(t, h, factoryID, agentID, preM5Run{

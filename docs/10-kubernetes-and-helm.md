@@ -389,11 +389,23 @@ Shipped behavior where it differs from the sketch above:
 - **D10.** CRDs live in `deploy/helm/factory/crds/`. `operator.installCRDs` does
   not gate that directory (Helm installs it; Helm does not upgrade CRDs).
   `factoryctl crds apply` is the upgrade path.
-- **Replicas.** With `operator.enabled`, rendering fails unless
-  `controlPlane.replicas` is 1 and autoscaling is off. API-backed definitions
-  are per pod. A shared store for more than one factoryd replica is TF
-  ([12](12-build-sequence.md#tf--two-factory-deployment)).
-  Chart-only mode still defaults to 2 replicas.
+- **Replicas.** Applied definitions live in Postgres, one source record per
+  factory, so both replicas of one install serve both factories. Operator
+  mode may set `controlPlane.replicas` above 1. Chart-only mode still
+  defaults to 2 replicas. Helm rendering fails when `operator.enabled` is
+  set, `controlPlane.definitionStore` is not `shared`, and either replicas
+  is above 1 or autoscaling is on. The process does not see the replica
+  count; the chart is the guard. The per-pod store is not a multi-replica
+  configuration. An empty image tag or `latest` still fails the render.
+  A factory applied before migration `0021` has no source row. GET and PUT
+  for that factory fail closed until the operator re-applies it. That apply
+  copies the process source only when the row is still absent.
+  Leadership is one advisory lock per schema (`current_schema()` on the
+  leader connection). The first rollout from current main changes that
+  lock key, so old and new pods both lead during that one rollout. An
+  upgrade that changes the schema does the same until the old pods are
+  gone. Both may poll. A claim still takes the queue row with `FOR UPDATE
+  SKIP LOCKED`, so the same run is not handed to two workers.
 - **Values.** `values.yaml` has a `worker:` image default and a `workers:` list.
   `terminationGracePeriodSeconds: 600` is the pod grace described above, not a
   600s process drain.

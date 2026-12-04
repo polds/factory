@@ -12,6 +12,7 @@ import (
 	"github.com/polds/factory/internal/api"
 	"github.com/polds/factory/internal/definition"
 	"github.com/polds/factory/internal/defsync"
+	"github.com/polds/factory/internal/store"
 )
 
 var _ api.DefinitionPublisher = (*Server)(nil)
@@ -19,19 +20,6 @@ var _ api.DefinitionPublisher = (*Server)(nil)
 // errDefinitionRejected means LoadDir reported an error. The previous tree
 // stays in place. The wrapped text is redacted.
 var errDefinitionRejected = errors.New("server: definition rejected")
-
-// apiServed is one complete definition snapshot.
-type apiServed struct {
-	generation int64
-	files      []api.DefinitionFile
-}
-
-func (s *Server) apiBacked() bool {
-	if strings.TrimSpace(s.cfg.DefinitionGitURL) != "" {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(s.cfg.DefinitionSource), "api")
-}
 
 // publishDirectory loads dir and, when it has no errors, applies that tree.
 // Git sync and an API push both use it. An invalid tree is not applied.
@@ -54,13 +42,20 @@ func (s *Server) publishDirectory(ctx context.Context, dir string) error {
 // PublishDefinition implements api.DefinitionPublisher.
 func (s *Server) PublishDefinition(ctx context.Context, name string, req api.DefinitionPushRequest) (api.DefinitionPushResponse, error) {
 	var zero api.DefinitionPushResponse
-	if !s.apiBacked() {
+	reject, err := s.rejectsAPIPush(ctx, name)
+	if err != nil {
+		return zero, err
+	}
+	if reject {
 		return zero, api.ErrGitBackedDefinition
 	}
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
 
-	serving := s.publishedGeneration()
+	serving, err := s.publishedGeneration(ctx, name)
+	if err != nil {
+		return zero, err
+	}
 	if req.Generation <= serving {
 		return api.DefinitionPushResponse{
 			Valid:               serving > 0,
@@ -96,24 +91,40 @@ func (s *Server) PublishDefinition(ctx context.Context, name string, req api.Def
 	if tree == nil || len(errorTexts(diags)) > 0 {
 		return s.invalidPush(serving, diags), nil
 	}
-	files, err := definitionFiles(temp)
-	if err != nil {
-		return zero, err
-	}
+	apiSource := store.DefinitionSource{Kind: store.SourceAPI}
+	ctx = withApplyOptions(ctx, applyOptions{
+		explicit:        &apiSource,
+		generation:      req.Generation,
+		checkGeneration: true,
+	})
 	if err := s.publishDirectory(ctx, temp); err != nil {
+		var stale *store.StaleGenerationError
+		if errors.As(err, &stale) {
+			return api.DefinitionPushResponse{
+				Valid:               stale.Current > 0,
+				Errors:              []api.Diagnostic{},
+				PublishedGeneration: stale.Current,
+			}, nil
+		}
 		return zero, err
 	}
-	if err := defsync.Publish(temp, s.cfg.DefinitionPath); err != nil {
-		return zero, err
-	}
-	if err := writeAPIGeneration(s.cfg.DefinitionPath, req.Generation); err != nil {
-		return zero, err
-	}
-	if s.beforeAPISwap != nil {
+	// Only the boot factory's directory is the on-disk tree. Another
+	// factory stays in the database so this pod's mount is not replaced.
+	boot := factoryDeclaredName(s.cfg.DefinitionPath)
+	if boot == "" || boot == name {
+		if err := defsync.Publish(temp, s.cfg.DefinitionPath); err != nil {
+			return zero, err
+		}
+		if err := writeAPIGeneration(s.cfg.DefinitionPath, req.Generation); err != nil {
+			return zero, err
+		}
+		if s.beforeAPISwap != nil {
+			s.beforeAPISwap()
+		}
+		s.pointLoadedAt(s.cfg.DefinitionPath, temp)
+	} else if s.beforeAPISwap != nil {
 		s.beforeAPISwap()
 	}
-	s.pointLoadedAt(s.cfg.DefinitionPath, temp)
-	s.setAPIServed(req.Generation, files)
 	return api.DefinitionPushResponse{
 		Valid:               true,
 		Errors:              []api.Diagnostic{},
@@ -155,34 +166,6 @@ func (s *Server) redactDiags(diags []definition.Diagnostic) []api.Diagnostic {
 	return out
 }
 
-func (s *Server) publishedGeneration() int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.apiServed == nil {
-		return 0
-	}
-	return s.apiServed.generation
-}
-
-func (s *Server) setAPIServed(generation int64, files []api.DefinitionFile) {
-	cp := make([]api.DefinitionFile, len(files))
-	copy(cp, files)
-	s.mu.Lock()
-	s.apiServed = &apiServed{generation: generation, files: cp}
-	s.mu.Unlock()
-}
-
-func (s *Server) apiDefinitionFiles() []api.DefinitionFile {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.apiServed == nil || len(s.apiServed.files) == 0 {
-		return []api.DefinitionFile{}
-	}
-	out := make([]api.DefinitionFile, len(s.apiServed.files))
-	copy(out, s.apiServed.files)
-	return out
-}
-
 func materializeDefinition(dir string, files []api.DefinitionFile) error {
 	root, err := filepath.Abs(dir)
 	if err != nil {
@@ -205,18 +188,6 @@ func materializeDefinition(dir string, files []api.DefinitionFile) error {
 		}
 	}
 	return nil
-}
-
-func readAPIGeneration(dest string) int64 {
-	body, err := os.ReadFile(dest + ".api-generation")
-	if err != nil {
-		return 0
-	}
-	n, err := strconv.ParseInt(strings.TrimSpace(string(body)), 10, 64)
-	if err != nil || n < 0 {
-		return 0
-	}
-	return n
 }
 
 func writeAPIGeneration(dest string, n int64) error {

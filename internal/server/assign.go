@@ -33,8 +33,12 @@ func (s *Server) taskEnv(ctx context.Context, run store.Run, bound boundAgent) (
 	}
 	bound = prepared.bound
 	factorySecrets := []string(nil)
-	if tree := s.snapshot().tree; tree != nil {
-		factorySecrets = tree.Factory.Secrets
+	snap, snapErr := s.snapshotFor(ctx, run.FactoryID)
+	if snapErr != nil {
+		return nil, snapErr
+	}
+	if snap.tree != nil {
+		factorySecrets = snap.tree.Factory.Secrets
 	}
 	agentSecrets := bound.agent.Secrets
 	if auto, ok := s.intakeAutomation(ctx, run.ID); ok {

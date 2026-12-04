@@ -275,11 +275,19 @@ func (s *Server) isLeader(ctx context.Context) bool {
 		return false
 	}
 	var ok bool
-	if err := s.leader.QueryRow(ctx, `SELECT pg_try_advisory_lock($1::int4, $2::int4)`, leaderLockClass, leaderLockObj).Scan(&ok); err != nil {
+	if err := s.leader.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, $2::bigint))`, s.leaderScope, leaderLockSalt).Scan(&ok); err != nil {
 		s.log.Error("leader lock", "err", err)
 		return false
 	}
 	return ok
+}
+
+func (s *Server) unlockLeader(ctx context.Context) error {
+	if s.leader == nil {
+		return errors.New("server: no leader connection")
+	}
+	_, err := s.leader.Exec(ctx, `SELECT pg_advisory_unlock(hashtextextended($1, $2::bigint))`, s.leaderScope, leaderLockSalt)
+	return err
 }
 
 func newServerSessionID() (string, error) {

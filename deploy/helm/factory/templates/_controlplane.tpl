@@ -1,5 +1,6 @@
 {{- define "factory.controlplane" -}}
-{{- if and .Values.operator.enabled (or (gt (int .Values.controlPlane.replicas) 1) .Values.controlPlane.autoscaling.enabled) -}}
+{{- $store := .Values.controlPlane.definitionStore | default "shared" -}}
+{{- if and .Values.operator.enabled (ne $store "shared") (or (gt (int .Values.controlPlane.replicas) 1) .Values.controlPlane.autoscaling.enabled) -}}
 {{- fail "operator.enabled needs controlPlane.replicas=1 (API-backed definitions are per pod)" -}}
 {{- end -}}
 {{- if .Values.controlPlane.enabled }}

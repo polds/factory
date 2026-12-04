@@ -56,15 +56,50 @@ func (s *Store) ApplyDefinition(ctx context.Context, factoryName string, d Appli
 	if err != nil {
 		return "", err
 	}
+	bound, err := bindDefinitionSource(ctx, tx, factoryID, d)
+	if err != nil {
+		if errors.Is(err, ErrSecondSource) {
+			return "", err
+		}
+		return "", fmt.Errorf("store: apply definition: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE factories
+		SET definition_source = $2, production_ref = $3
+		WHERE id = $1`,
+		factoryID, columnSource(bound.Kind), bound.ProductionRef,
+	); err != nil {
+		return "", fmt.Errorf("store: apply definition: %w", err)
+	}
+	if d.CheckGeneration {
+		var current int64
+		if err := tx.QueryRow(ctx, `
+			SELECT COALESCE((
+				SELECT generation FROM definitions
+				WHERE id = factories.current_definition_id
+			), 0)
+			FROM factories
+			WHERE id = $1`, factoryID).Scan(&current); err != nil {
+			return "", fmt.Errorf("store: apply definition: %w", err)
+		}
+		if d.Generation <= current {
+			return "", &StaleGenerationError{Current: current}
+		}
+	}
 	defID, err := NewID(PrefixDefinition)
 	if err != nil {
 		return "", err
 	}
 	spec := jsonOr(d.SpecJSON, `{}`)
+	files := jsonOr(d.FilesJSON, `[]`)
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO definitions (id, factory_id, git_sha, validated_at, applied_at, status, spec_json)
-		VALUES ($1, $2, $3, clock_timestamp(), clock_timestamp(), 'applied', $4::jsonb)`,
-		defID, factoryID, d.GitSHA, []byte(spec),
+		INSERT INTO definitions (
+		    id, factory_id, git_sha, validated_at, applied_at, status, spec_json,
+		    generation, digest, files_json)
+		VALUES (
+		    $1, $2, $3, clock_timestamp(), clock_timestamp(), 'applied', $4::jsonb,
+		    $5, $6, $7::jsonb)`,
+		defID, factoryID, d.GitSHA, []byte(spec), d.Generation, d.Digest, []byte(files),
 	); err != nil {
 		return "", fmt.Errorf("store: apply definition: %w", err)
 	}
@@ -188,24 +223,36 @@ func jsonOr(raw json.RawMessage, fallback string) json.RawMessage {
 
 // GetFactory loads a factory by id or unique name.
 func (s *Store) GetFactory(ctx context.Context, nameOrID string) (Factory, error) {
-	var fac Factory
-	err := s.pool.QueryRow(ctx, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, alias, schema_version, definition_source, production_ref,
 		       COALESCE(current_definition_id, '')
 		FROM factories
-		WHERE id = $1 OR name = $1
-		ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END
-		LIMIT 1`, nameOrID).Scan(
-		&fac.ID, &fac.Name, &fac.Alias, &fac.SchemaVersion, &fac.DefinitionSource,
-		&fac.ProductionRef, &fac.CurrentDefinitionID,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Factory{}, ErrNotFound
-	}
+		WHERE id = $1 OR name = $1`, nameOrID)
 	if err != nil {
 		return Factory{}, fmt.Errorf("store: get factory: %w", err)
 	}
-	return fac, nil
+	defer rows.Close()
+	var found []Factory
+	for rows.Next() {
+		var fac Factory
+		if err := rows.Scan(
+			&fac.ID, &fac.Name, &fac.Alias, &fac.SchemaVersion, &fac.DefinitionSource,
+			&fac.ProductionRef, &fac.CurrentDefinitionID,
+		); err != nil {
+			return Factory{}, fmt.Errorf("store: get factory: %w", err)
+		}
+		found = append(found, fac)
+	}
+	if err := rows.Err(); err != nil {
+		return Factory{}, fmt.Errorf("store: get factory: %w", err)
+	}
+	if len(found) == 0 {
+		return Factory{}, ErrNotFound
+	}
+	if len(found) > 1 {
+		return Factory{}, ErrAmbiguousFactory
+	}
+	return found[0], nil
 }
 
 // ListFactories returns every factory ordered by name.

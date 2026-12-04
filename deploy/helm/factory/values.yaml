@@ -14,6 +14,11 @@ fullnameOverride: ""
 controlPlane:
   enabled: true
   replicas: 2
+  # shared (the default) stores each factory's applied definition in Postgres,
+  # so operator mode may set replicas above 1. pod is the per-pod store:
+  # operator mode then still refuses replicas above 1 and autoscaling.
+  # Chart-only mode keeps this default of 2 either way.
+  definitionStore: shared
   image:
     repository: factoryd
   externalUrl: https://factory.acme.internal

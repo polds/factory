@@ -18,7 +18,7 @@ func TestTaskEnvDefaultGitIdentity(t *testing.T) {
 			TaskServerURL:  "http://172.17.0.1:8080",
 			FactorySecrets: map[string]map[string]string{"fac_t": {"GH_TOKEN": "gh-test"}},
 		},
-		loaded: loaded{tree: &definition.Tree{
+		loaded: loaded{factory: store.Factory{ID: "fac_t"}, tree: &definition.Tree{
 			Factory: definition.Factory{Secrets: []string{"GH_TOKEN"}},
 		}},
 	}
@@ -53,7 +53,7 @@ func TestTaskEnvGitIdentityYieldsToAllowlistedSecret(t *testing.T) {
 				"GIT_AUTHOR_EMAIL": "custom@example.com",
 			}},
 		},
-		loaded: loaded{tree: &definition.Tree{
+		loaded: loaded{factory: store.Factory{ID: "fac_t"}, tree: &definition.Tree{
 			Factory: definition.Factory{Secrets: []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL"}},
 		}},
 	}
@@ -82,7 +82,7 @@ func TestTaskEnvLiveShapedRedactionKeepsPullURL(t *testing.T) {
 				"GITHUB_API_BASE":    api,
 			}},
 		},
-		loaded: loaded{tree: &definition.Tree{
+		loaded: loaded{factory: store.Factory{ID: "fac_t"}, tree: &definition.Tree{
 			Factory: definition.Factory{Secrets: []string{
 				"GH_TOKEN", "DEFINITION_GIT_URL", "GITHUB_API_BASE",
 			}},

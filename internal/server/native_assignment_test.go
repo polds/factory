@@ -27,7 +27,7 @@ func TestSecretInjectionUsesResolver(t *testing.T) {
 			TaskServerURL:  "http://127.0.0.1:9",
 			FactorySecrets: map[string]map[string]string{"fac_t": {"SCAN_GITHUB_TOKEN": "CANARY-OLD"}},
 		},
-		loaded: loaded{tree: &definition.Tree{
+		loaded: loaded{factory: store.Factory{ID: "fac_t"}, tree: &definition.Tree{
 			Factory: definition.Factory{Secrets: []string{"SCAN_GITHUB_TOKEN"}},
 		}},
 	}
@@ -230,7 +230,7 @@ func TestRetiredSecretStaysRedacted(t *testing.T) {
 			TaskServerURL:  "http://127.0.0.1:9",
 			FactorySecrets: map[string]map[string]string{"fac_t": {"SCAN_GITHUB_TOKEN": oldCanary}},
 		},
-		loaded: loaded{tree: &definition.Tree{
+		loaded: loaded{factory: store.Factory{ID: "fac_t"}, tree: &definition.Tree{
 			Factory: definition.Factory{Secrets: []string{"SCAN_GITHUB_TOKEN"}},
 		}},
 	}

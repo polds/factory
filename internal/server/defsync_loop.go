@@ -5,71 +5,235 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/polds/factory/internal/definition"
 	"github.com/polds/factory/internal/defsync"
 	"github.com/polds/factory/internal/harness"
 	"github.com/polds/factory/internal/inference"
+	"github.com/polds/factory/internal/store"
 )
 
 var userinfoRe = regexp.MustCompile(`://[^/\s]*@`)
 
-// defsyncLoop polls FACTORY_DEFINITION_GIT_URL. A validation failure leaves
-// the last published tree in place; Sync does not replace dest in that case.
+// pollWake is one factory poller's wake signal. The supervisor fans a
+// single process wake out so pollers do not compete for one channel.
+type pollWake chan struct{}
+
+func (w pollWake) Wake() <-chan struct{} { return w }
+
+// defsyncLoop runs one poller per git-backed factory. The source is the
+// stored row. A missing list is not filled from the process environment.
 func (s *Server) defsyncLoop() {
 	defer s.wg.Done()
+	interval := s.cfg.DefinitionGitInterval
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	type pollState struct {
+		cancel context.CancelFunc
+		wake   pollWake
+		sig    string
+		gen    uint64
+	}
+	var gen uint64
+	var mu sync.Mutex
+	running := map[string]pollState{}
+	var children sync.WaitGroup
+	stopAll := func() {
+		mu.Lock()
+		for id, state := range running {
+			state.cancel()
+			delete(running, id)
+		}
+		mu.Unlock()
+	}
+	defer func() {
+		stopAll()
+		children.Wait()
+	}()
+	start := func() {
+		if s.ctx.Err() != nil || s.store == nil {
+			return
+		}
+		// Only the leader polls, so two replicas do not apply one commit twice.
+		if !s.isLeader(s.ctx) {
+			stopAll()
+			return
+		}
+		rows, err := s.store.ListGitSources(s.ctx)
+		if err != nil {
+			s.log.Error("definition sources", "err", s.redact(err.Error()))
+			return
+		}
+		want := map[string]store.GitSource{}
+		for _, row := range rows {
+			if strings.TrimSpace(row.Source.GitURL) == "" {
+				continue
+			}
+			want[row.FactoryID] = row
+		}
+		mu.Lock()
+		for id, state := range running {
+			row, ok := want[id]
+			if !ok || sourceSig(row.Source) != state.sig {
+				state.cancel()
+				delete(running, id)
+			}
+		}
+		mu.Unlock()
+		for _, row := range want {
+			sig := sourceSig(row.Source)
+			mu.Lock()
+			if _, exists := running[row.FactoryID]; exists {
+				mu.Unlock()
+				continue
+			}
+			pctx, cancel := context.WithCancel(s.ctx)
+			wake := make(pollWake, 1)
+			gen++
+			mine := gen
+			running[row.FactoryID] = pollState{cancel: cancel, wake: wake, sig: sig, gen: mine}
+			mu.Unlock()
+			children.Add(1)
+			go func(row store.GitSource, wake pollWake, pctx context.Context, mine uint64) {
+				defer children.Done()
+				s.runFactoryPoller(pctx, row, interval, wake)
+				mu.Lock()
+				if state, ok := running[row.FactoryID]; ok && state.gen == mine {
+					delete(running, row.FactoryID)
+				}
+				mu.Unlock()
+			}(row, wake, pctx, mine)
+		}
+	}
+	poke := func() {
+		start()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, state := range running {
+			select {
+			case state.wake <- struct{}{}:
+			default:
+			}
+		}
+	}
+	poke()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	var wake <-chan struct{}
+	if s.integ.defWake != nil {
+		wake = s.integ.defWake.Wake()
+	}
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			start()
+		case _, ok := <-wake:
+			if !ok {
+				wake = nil
+				continue
+			}
+			poke()
+		}
+	}
+}
+
+func (s *Server) runFactoryPoller(ctx context.Context, row store.GitSource, interval time.Duration, wake pollWake) {
 	cloner := s.cfg.DefinitionGitCloner
 	if cloner == nil {
 		cloner = gitCloner{}
 	}
-	p := &defsync.Poller{
-		Interval: s.cfg.DefinitionGitInterval,
-		Source: defsync.Source{
-			URL:           s.cfg.DefinitionGitURL,
-			Ref:           s.cfg.DefinitionGitRef,
-			Subdir:        s.cfg.DefinitionGitSubdir,
-			ProductionRef: s.cfg.DefinitionGitProductionRef,
-		},
-		Dest:    s.cfg.DefinitionPath,
-		Cloner:  cloner,
-		Handler: s.onDefinitionSync,
-		Wake:    s.integ.defWake,
+	parent := filepath.Dir(s.cfg.DefinitionPath)
+	dest := filepath.Join(parent, ".defsync-"+row.FactoryID)
+	// The poller captures the stored source. It does not read DefinitionGitURL.
+	src := defsync.Source{
+		URL:           row.Source.GitURL,
+		Ref:           row.Source.GitRef,
+		Subdir:        row.Source.GitSubdir,
+		ProductionRef: row.Source.ProductionRef,
 	}
-	err := p.Run(s.ctx)
-	if err != nil && s.ctx.Err() == nil {
-		s.log.Error("definition sync stopped", "err", s.redact(err.Error()))
+	p := &defsync.Poller{
+		Interval: interval,
+		Source:   src,
+		Dest:     dest,
+		Cloner:   cloner,
+		Wake:     wake,
+		Handler: func(sha string, changed bool, diags []definition.Diagnostic, err error) {
+			s.onFactorySync(row.FactoryID, row.Name, row.Source, dest, sha, changed, diags, err)
+		},
+	}
+	if err := p.Run(ctx); err != nil && s.ctx.Err() == nil && ctx.Err() == nil {
+		s.log.Error("definition sync stopped", "factory", row.Name, "err", s.redact(err.Error()))
 	}
 }
 
+func sourceSig(src store.DefinitionSource) string {
+	return src.Kind + "\n" + src.GitURL + "\n" + src.GitRef + "\n" + src.GitSubdir + "\n" + src.ProductionRef
+}
+
+func sourceSame(a, b store.DefinitionSource) bool {
+	return a.Kind == b.Kind && a.GitURL == b.GitURL && a.GitRef == b.GitRef && a.GitSubdir == b.GitSubdir && a.ProductionRef == b.ProductionRef
+}
+
 func (s *Server) onDefinitionSync(sha string, changed bool, diags []definition.Diagnostic, err error) {
+	s.onFactorySync("", "", store.DefinitionSource{}, "", sha, changed, diags, err)
+}
+
+func (s *Server) onFactorySync(factoryID, factoryName string, src store.DefinitionSource, dest, sha string, changed bool, diags []definition.Diagnostic, err error) {
 	if err != nil {
-		s.log.Error("definition sync", "err", s.redact(err.Error()))
+		s.log.Error("definition sync", "factory", factoryName, "err", s.redact(err.Error()))
 		return
 	}
 	if !changed {
 		if len(errorTexts(diags)) > 0 {
-			s.log.Warn("definition sync kept last good", "sha", sha)
+			s.log.Warn("definition sync kept last good", "factory", factoryName, "sha", sha)
 		}
 		return
 	}
-	s.mu.Lock()
-	s.gitSHA = sha
-	s.mu.Unlock()
-	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
-	defer cancel()
-	if err := s.publishDirectory(ctx, s.cfg.DefinitionPath); err != nil {
-		if errors.Is(err, errDefinitionRejected) {
-			s.log.Error("definition sync apply skipped", "sha", sha)
+	if factoryName != "" {
+		tree, loadDiags, loadErr := loadTree(dest)
+		if loadErr != nil || tree == nil || len(errorTexts(loadDiags)) > 0 || tree.Factory.Name != factoryName {
+			s.log.Error("definition sync apply skipped", "factory", factoryName, "sha", sha)
 			return
 		}
-		s.log.Error("definition sync apply", "sha", sha, "err", s.redact(err.Error()))
+	}
+	if dest == "" {
+		dest = s.cfg.DefinitionPath
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	defer cancel()
+	// A poller that outlived a delete or a source change must not write
+	// its tree onto the factory that now owns the name.
+	if factoryID != "" {
+		current, readErr := s.store.ReadAppliedSnapshot(ctx, factoryID)
+		if readErr != nil || current.FactoryID != factoryID || current.Name != factoryName || !sourceSame(current.Source, src) {
+			s.log.Error("definition sync apply skipped", "factory", factoryName, "sha", sha)
+			return
+		}
+	}
+	opt := applyOptions{gitSHA: sha}
+	if src.Kind != "" {
+		copied := src
+		opt.explicit = &copied
+	}
+	ctx = withApplyOptions(ctx, opt)
+	if err := s.publishDirectory(ctx, dest); err != nil {
+		if errors.Is(err, errDefinitionRejected) {
+			s.log.Error("definition sync apply skipped", "factory", factoryName, "sha", sha)
+			return
+		}
+		s.log.Error("definition sync apply", "factory", factoryName, "sha", sha, "err", s.redact(err.Error()))
 		return
 	}
-	s.log.Info("definition sync applied", "sha", sha)
+	s.log.Info("definition sync applied", "factory", factoryName, "sha", sha)
 }
 
 func (s *Server) redact(text string) string {

@@ -81,6 +81,19 @@ func TestPutDefinition(t *testing.T) {
 		}
 	})
 
+	t.Run("second source", func(t *testing.T) {
+		h := NewHandler(pushBackend{
+			fakeBackend: newFake(),
+			publish: func(context.Context, string, DefinitionPushRequest) (DefinitionPushResponse, error) {
+				return DefinitionPushResponse{}, ErrSecondDefinitionSource
+			},
+		}, testAPIKey, nil)
+		res := call(t, h, http.MethodPut, "/api/v1/factory/acme/definition", body, apiHeaders())
+		if res.status != http.StatusConflict || !bytes.Contains(res.body, []byte("factory definition source is fixed")) {
+			t.Fatalf("status %d body %s", res.status, res.body)
+		}
+	})
+
 	h := NewHandler(pushBackend{
 		fakeBackend: newFake(),
 		publish: func(context.Context, string, DefinitionPushRequest) (DefinitionPushResponse, error) {

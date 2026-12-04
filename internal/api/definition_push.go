@@ -22,6 +22,14 @@ const DefinitionSourceAPI = "api"
 // path source both return it, and nothing is written.
 var ErrGitBackedDefinition = errors.New("factory definition is git-backed")
 
+// ErrSecondDefinitionSource is the 409 from creating a source when the
+// factory already has a different one. Nothing is written.
+var ErrSecondDefinitionSource = errors.New("factory definition source is fixed")
+
+// ErrDefinitionSourceInvalid is a source that is not git, api, or path,
+// or a git source with no url or ref. The apply does not fall back.
+var ErrDefinitionSourceInvalid = errors.New("definition source is invalid")
+
 // DefinitionPublisher is the Backend extension that publishes a definition
 // bundle. Handlers type-assert Backend to it.
 type DefinitionPublisher interface {
@@ -91,6 +99,12 @@ func (h *handler) handlePutDefinition(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, ErrGitBackedDefinition) {
 			writeProblem(w, http.StatusConflict, "factory definition is git-backed")
+			return
+		}
+		// Two replicas can create the same factory with different sources.
+		// The store rejects the second source; that race is a 409, not a 500.
+		if errors.Is(err, ErrSecondDefinitionSource) {
+			writeProblem(w, http.StatusConflict, "factory definition source is fixed")
 			return
 		}
 		h.writeBackendErr(w, err)

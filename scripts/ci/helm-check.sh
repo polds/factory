@@ -49,9 +49,11 @@ refuse_tag "latest tag" --set global.image.tag=latest
 refuse_operator_replicas() {
   local err
   err="$(mktemp)"
+  # The shared store is the default, so the guard is the per-pod store.
   if "${HELM}" template "${release}" "${chart}" --namespace "${namespace}" \
     --set global.image.tag=test \
-    --set operator.enabled=true >/dev/null 2>"${err}"; then
+    --set operator.enabled=true \
+    --set controlPlane.definitionStore=pod >/dev/null 2>"${err}"; then
     echo "operator replicas guard: rendering succeeded" >&2
     rm -f "${err}"
     exit 1
@@ -65,9 +67,82 @@ refuse_operator_replicas() {
   echo "operator replicas guard:"
   cat "${err}"
   rm -f "${err}"
+  err="$(mktemp)"
+  if "${HELM}" template "${release}" "${chart}" --namespace "${namespace}" \
+    --set global.image.tag=test \
+    --set operator.enabled=true \
+    --set controlPlane.replicas=1 \
+    --set controlPlane.autoscaling.enabled=true \
+    --set controlPlane.definitionStore=pod >/dev/null 2>"${err}"; then
+    echo "operator autoscaling guard: rendering succeeded" >&2
+    rm -f "${err}"
+    exit 1
+  fi
+  if ! grep -q "operator.enabled needs controlPlane.replicas=1 (API-backed definitions are per pod)" "${err}"; then
+    echo "operator autoscaling guard: unexpected render error" >&2
+    cat "${err}" >&2
+    rm -f "${err}"
+    exit 1
+  fi
+  echo "operator autoscaling guard:"
+  cat "${err}"
+  rm -f "${err}"
+}
+
+render_shared_operator_replicas() {
+  local out
+  out="$(mktemp)"
+  if ! "${HELM}" template "${release}" "${chart}" --namespace "${namespace}" \
+    --set global.image.tag=test \
+    --set operator.enabled=true \
+    --set controlPlane.replicas=2 >"${out}"; then
+    echo "shared store operator replicas=2: render failed" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  if ! python3 - "${out}" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+found = False
+for doc in text.split("\n---\n"):
+    if "kind: Deployment" not in doc:
+        continue
+    if "app.kubernetes.io/component: control-plane" not in doc:
+        continue
+    found = True
+    if "replicas: 2\n" not in doc and not doc.endswith("replicas: 2"):
+        sys.exit("control plane deployment is missing replicas: 2")
+if not found:
+    sys.exit("control plane deployment was not rendered")
+PY
+  then
+    echo "shared store operator replicas=2: control plane replicas were not rendered" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  if ! grep -q "ghcr.io/acme" "${out}"; then
+    echo "shared store operator replicas=2: ghcr.io/acme missing" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  echo "shared store operator replicas=2 rendered"
+  rm -f "${out}"
+  out="$(mktemp)"
+  if ! "${HELM}" template "${release}" "${chart}" --namespace "${namespace}" \
+    --set global.image.tag=test \
+    --set operator.enabled=true \
+    --set controlPlane.replicas=1 \
+    --set controlPlane.autoscaling.enabled=true >"${out}"; then
+    echo "shared store operator autoscaling: render failed" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  echo "shared store operator autoscaling rendered"
+  rm -f "${out}"
 }
 
 refuse_operator_replicas
+render_shared_operator_replicas
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/helm-check.XXXXXX")"
 # shellcheck disable=SC2329 # invoked by the EXIT trap
@@ -85,9 +160,10 @@ render() {
 render "${work}/default.yaml" --set global.image.tag=test
 render "${work}/dev.yaml" -f "${chart}/values-dev.yaml"
 render "${work}/multi-pool.yaml" -f "${chart}/values-multi-pool.yaml"
-# operator.enabled with the chart default replicas (2) is rejected above.
-# replicas=1 is what reproduces a successful operator render. cert-manager
-# swaps the self-signed webhook ClusterRole for Issuer and Certificate.
+# operator.enabled with the shared store renders at replicas=2. The golden
+# keeps replicas=1. cert-manager swaps the self-signed webhook ClusterRole
+# for Issuer and Certificate. The per-pod store still refuses replicas above
+# 1 and autoscaling.
 render "${work}/operator.yaml" \
   --set global.image.tag=test \
   --set operator.enabled=true \
