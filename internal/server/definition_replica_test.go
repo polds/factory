@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -645,16 +646,20 @@ func TestMaterializeDirsStayBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	for gen := int64(1); gen <= 10; gen++ {
-		if _, err := a.factoryClient().PushDefinition(context.Background(), "alpha", api.DefinitionPushRequest{
+		who, other := a, b
+		if gen%2 == 0 {
+			who, other = b, a
+		}
+		if _, err := who.factoryClient().PushDefinition(context.Background(), "alpha", api.DefinitionPushRequest{
 			Generation: gen, Files: secretFactoryFiles("alpha", "SECRET"),
 		}); err != nil {
 			t.Fatal(err)
 		}
-		snap, err := b.srv.store.ReadAppliedSnapshot(context.Background(), "alpha")
+		snap, err := other.srv.store.ReadAppliedSnapshot(context.Background(), "alpha")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := b.srv.snapshotFor(context.Background(), snap.FactoryID); err != nil {
+		if _, err := other.srv.snapshotFor(context.Background(), snap.FactoryID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -671,11 +676,66 @@ func TestLeaderLockFollowsConnectionSchema(t *testing.T) {
 	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
 		t.Skip("FACTORY_TEST_DATABASE_URL unset")
 	}
-	a := boot(t, bootOpts{})
-	b := boot(t, bootOpts{})
+	// The schema is only in options=-c search_path, not the search_path query
+	// parameter. A parser of that parameter treats both connections as public.
+	viaOptions := func(cfg *Config) {
+		t.Helper()
+		dsn, err := dsnOptionsSearchPath(cfg.DatabaseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.Query().Get("search_path") != "" {
+			t.Fatalf("search_path query param still set: %s", dsn)
+		}
+		if !strings.Contains(u.Query().Get("options"), "-c search_path=") {
+			t.Fatalf("options missing search_path: %s", dsn)
+		}
+		cfg.DatabaseURL = dsn
+	}
+	a := boot(t, bootOpts{configure: viaOptions})
+	b := boot(t, bootOpts{configure: viaOptions})
 	if !a.srv.isLeader(context.Background()) || !b.srv.isLeader(context.Background()) {
 		t.Fatalf("schemas share a leader lock a=%s b=%s", a.srv.leaderScope, b.srv.leaderScope)
 	}
+}
+
+// dsnOptionsSearchPath moves search_path from the query parameter into
+// options=-c. The space is %20. url.Values.Encode writes +, which Postgres rejects.
+func dsnOptionsSearchPath(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	q := u.Query()
+	schema := q.Get("search_path")
+	if schema == "" {
+		return "", errors.New("dsn has no search_path")
+	}
+	q.Del("search_path")
+	var b strings.Builder
+	first := true
+	for k, vs := range q {
+		for _, v := range vs {
+			if !first {
+				b.WriteByte('&')
+			}
+			first = false
+			b.WriteString(url.QueryEscape(k))
+			b.WriteByte('=')
+			b.WriteString(strings.ReplaceAll(url.QueryEscape(v), "+", "%20"))
+		}
+	}
+	if !first {
+		b.WriteByte('&')
+	}
+	b.WriteString("options=")
+	b.WriteString(strings.ReplaceAll(url.QueryEscape("-c search_path="+schema), "+", "%20"))
+	u.RawQuery = b.String()
+	return u.String(), nil
 }
 
 func TestRestartSchedulesEveryStoredFactory(t *testing.T) {

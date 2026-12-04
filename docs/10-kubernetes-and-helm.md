@@ -401,10 +401,11 @@ Shipped behavior where it differs from the sketch above:
   for that factory fail closed until the operator re-applies it. That apply
   copies the process source only when the row is still absent.
   Leadership is one advisory lock per schema (`current_schema()` on the
-  leader connection). During an upgrade that changes that schema, old and
-  new pods elect separate leaders for a moment, so both may poll. A claim
-  still takes the queue row with `FOR UPDATE SKIP LOCKED`, so the same run
-  is not handed to two workers.
+  leader connection). The first rollout from current main changes that
+  lock key, so old and new pods both lead during that one rollout. An
+  upgrade that changes the schema does the same until the old pods are
+  gone. Both may poll. A claim still takes the queue row with `FOR UPDATE
+  SKIP LOCKED`, so the same run is not handed to two workers.
 - **Values.** `values.yaml` has a `worker:` image default and a `workers:` list.
   `terminationGracePeriodSeconds: 600` is the pod grace described above, not a
   600s process drain.

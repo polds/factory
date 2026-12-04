@@ -187,22 +187,20 @@ func (s *Server) rememberLoaded(ctx context.Context, tree *definition.Tree, fac 
 	// Seed only the definition id and generation this apply wrote. A later
 	// read can observe another replica's commit and would label this older
 	// tree as that newer row.
+	var replaced string
 	if defID != "" {
 		if s.treeCache == nil {
 			s.treeCache = map[string]appliedTreeCache{}
 		}
+		if old, ok := s.treeCache[fac.ID]; ok {
+			replaced = old.value.dir
+		}
 		s.treeCache[fac.ID] = appliedTreeCache{definitionID: defID, generation: gen, value: next}
 	}
-	used := false
-	for _, row := range s.loadedBy {
-		if row.dir == prev {
-			used = true
-			break
-		}
-	}
 	s.mu.Unlock()
-	if !used && prev != "" && prev != dir && prev != s.cfg.DefinitionPath {
-		_ = os.RemoveAll(prev)
+	s.dropUnusedTreeDir(prev)
+	if replaced != prev {
+		s.dropUnusedTreeDir(replaced)
 	}
 	return nil
 }
