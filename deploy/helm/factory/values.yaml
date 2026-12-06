@@ -1,12 +1,13 @@
 # Chart-only factory. global.image.tag is required: an empty tag or "latest"
-# fails helm template. operator.enabled renders the operator resources. installCRDs does not gate crds/.
+# fails helm template. Images default to public ghcr.io/polds.
+# operator.enabled renders the operator resources. installCRDs does not gate crds/.
 global:
   image:
-    registry: ghcr.io/acme
+    registry: ghcr.io/polds
     pullPolicy: IfNotPresent
     tag: ""
-  imagePullSecrets:
-    - name: ghcr-pull
+  # Public images pull with no secret. Set a name when the registry is private.
+  imagePullSecrets: []
 
 nameOverride: ""
 fullnameOverride: ""

@@ -46,6 +46,60 @@ refuse_tag() {
 refuse_tag "empty tag"
 refuse_tag "latest tag" --set global.image.tag=latest
 
+# The published chart default is ghcr.io/polds. An explicit empty registry
+# is the dev overlay's local image names (values-dev.yaml). That render
+# must not substitute ghcr.io/acme or the published registry.
+assert_published_registry() {
+  local out
+  out="$(mktemp)"
+  if ! "${HELM}" template "${release}" "${chart}" --namespace "${namespace}" \
+    --set global.image.tag=test >"${out}"; then
+    echo "published chart: render failed" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  if grep -F "ghcr.io/acme" "${out}"; then
+    echo "published chart: ghcr.io/acme rendered" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  local image
+  for image in \
+    "ghcr.io/polds/factoryd:test" \
+    "ghcr.io/polds/oz-agent-worker:test"; do
+    if ! grep -F "${image}" "${out}" >/dev/null; then
+      echo "published chart: missing ${image}" >&2
+      rm -f "${out}"
+      exit 1
+    fi
+  done
+  echo "published chart registry is ghcr.io/polds"
+  rm -f "${out}"
+
+  out="$(mktemp)"
+  if ! "${HELM}" template "${release}" "${chart}" --namespace "${namespace}" \
+    --set global.image.tag=test \
+    --set global.image.registry= >"${out}"; then
+    echo "empty registry: render failed" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  if grep -F "ghcr.io/acme" "${out}" || grep -F "ghcr.io/polds" "${out}"; then
+    echo "empty registry substituted a registry" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  if ! grep -F 'image: "factoryd:test"' "${out}" >/dev/null; then
+    echo "empty registry: missing unscoped factoryd:test" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  echo "empty registry renders unscoped names"
+  rm -f "${out}"
+}
+
+assert_published_registry
+
 refuse_operator_replicas() {
   local err
   err="$(mktemp)"
@@ -120,8 +174,13 @@ PY
     rm -f "${out}"
     exit 1
   fi
-  if ! grep -q "ghcr.io/acme" "${out}"; then
-    echo "shared store operator replicas=2: ghcr.io/acme missing" >&2
+  if ! grep -q "ghcr.io/polds/factory-operator:test" "${out}"; then
+    echo "shared store operator replicas=2: factory-operator image missing" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  if grep -q "ghcr.io/acme" "${out}"; then
+    echo "shared store operator replicas=2: ghcr.io/acme rendered" >&2
     rm -f "${out}"
     exit 1
   fi

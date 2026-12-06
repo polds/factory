@@ -339,8 +339,6 @@ spec:
       serviceAccountName: factory-factoryd
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
-      imagePullSecrets:
-        - name: ghcr-pull
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -349,7 +347,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: factoryd
-          image: "ghcr.io/acme/factoryd:test"
+          image: "ghcr.io/polds/factoryd:test"
           imagePullPolicy: IfNotPresent
           args: ["serve"]
           ports:
@@ -475,8 +473,6 @@ spec:
       terminationGracePeriodSeconds: 600
       serviceAccountName: factory-worker-standard
       automountServiceAccountToken: true
-      imagePullSecrets:
-        - name: ghcr-pull
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -485,7 +481,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: oz-agent-worker
-          image: "ghcr.io/acme/oz-agent-worker:test"
+          image: "ghcr.io/polds/oz-agent-worker:test"
           imagePullPolicy: IfNotPresent
           args:
             - --config-file
@@ -573,8 +569,6 @@ spec:
       terminationGracePeriodSeconds: 600
       serviceAccountName: factory-worker-locked
       automountServiceAccountToken: true
-      imagePullSecrets:
-        - name: ghcr-pull
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -583,7 +577,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: oz-agent-worker
-          image: "ghcr.io/acme/oz-agent-worker:test"
+          image: "ghcr.io/polds/oz-agent-worker:test"
           imagePullPolicy: IfNotPresent
           args:
             - --config-file
@@ -661,8 +655,6 @@ spec:
       serviceAccountName: factory-operator
       automountServiceAccountToken: true
       terminationGracePeriodSeconds: 30
-      imagePullSecrets:
-        - name: ghcr-pull
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -671,7 +663,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: operator
-          image: "ghcr.io/acme/factory-operator:test"
+          image: "ghcr.io/polds/factory-operator:test"
           imagePullPolicy: IfNotPresent
           ports:
             - name: webhook
@@ -707,7 +699,7 @@ spec:
             - name: WEBHOOK_CERT_DIR
               value: /tmp/k8s-webhook-server/serving-certs
             - name: WORKER_IMAGE
-              value: "ghcr.io/acme/oz-agent-worker:test"
+              value: "ghcr.io/polds/oz-agent-worker:test"
             - name: WORKER_IMAGE_PULL_POLICY
               value: "IfNotPresent"
             - name: WORKER_WEBSOCKET_URL
@@ -727,7 +719,7 @@ spec:
             - name: WORKER_RELEASE_NAME
               value: "factory"
             - name: WORKER_IMAGE_PULL_SECRETS
-              value: "ghcr-pull"
+              value: ""
           readinessProbe:
             httpGet:
               path: /readyz
@@ -1186,8 +1178,6 @@ spec:
       serviceAccountName: factory-worker-standard
       automountServiceAccountToken: true
       terminationGracePeriodSeconds: 30
-      imagePullSecrets:
-        - name: ghcr-pull
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -1196,7 +1186,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: preflight
-          image: "ghcr.io/acme/oz-agent-worker:test"
+          image: "ghcr.io/polds/oz-agent-worker:test"
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:
@@ -1295,8 +1285,6 @@ spec:
       serviceAccountName: factory-worker-locked
       automountServiceAccountToken: true
       terminationGracePeriodSeconds: 30
-      imagePullSecrets:
-        - name: ghcr-pull
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -1305,7 +1293,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: preflight
-          image: "ghcr.io/acme/oz-agent-worker:test"
+          image: "ghcr.io/polds/oz-agent-worker:test"
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:
@@ -1400,11 +1388,9 @@ spec:
     spec:
       automountServiceAccountToken: false
       restartPolicy: OnFailure
-      imagePullSecrets:
-        - name: ghcr-pull
       containers:
         - name: migrate
-          image: "ghcr.io/acme/factoryd:test"
+          image: "ghcr.io/polds/factoryd:test"
           imagePullPolicy: IfNotPresent
           args: ["migrate", "up"]
           env:

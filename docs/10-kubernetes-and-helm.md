@@ -248,8 +248,8 @@ deploy/helm/factory/
 
 ```yaml
 global:
-  image: { registry: ghcr.io/acme, pullPolicy: IfNotPresent, tag: "" }  # tag: never "latest"
-  imagePullSecrets: [{ name: ghcr-pull }]
+  image: { registry: ghcr.io/polds, pullPolicy: IfNotPresent, tag: "" }  # tag: never "latest"
+  imagePullSecrets: []   # optional; public ghcr.io/polds images need no pull secret
 
 controlPlane:
   enabled: true
@@ -334,6 +334,19 @@ workers:
 - **`image.tag` must be pinned.** The chart fails rendering on an empty tag rather than
   defaulting to `latest`, because a worker that silently changes version mid-incident is a
   bad afternoon.
+- **Images publish to `ghcr.io/polds`.** The chart default registry is that
+  namespace. Pass a 40-hex commit pin as `global.image.tag`. An empty tag or
+  `latest` fails the render. The chart images are `ghcr.io/polds/factoryd`,
+  `ghcr.io/polds/factory-operator`, and `ghcr.io/polds/oz-agent-worker`.
+  Postgres and MinIO stay on their upstream registries.
+  `.github/workflows/publish-images.yml` pushes those three images on main,
+  tagged with that commit. GitHub creates a new org package as private, and
+  the workflow token cannot change visibility. After the first push to main,
+  set each package public once (the page exists after that push):
+  `https://github.com/orgs/polds/packages/container/package/factoryd/settings`,
+  and the same page for `factory-operator` and `oz-agent-worker`. The
+  visibility job fails until each package is public. `global.imagePullSecrets` stays
+  empty unless the operator points the chart at a private registry.
 - **In-chart Postgres and MinIO are opt-in and labelled dev/eval.** They exist so
   `helm install` works in five minutes; shipping them as defaults would quietly encourage
   stateful workloads nobody is backing up.
