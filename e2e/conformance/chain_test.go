@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/polds/factory/internal/artifacts"
+	"github.com/polds/factory/internal/definition"
 	"github.com/polds/factory/internal/server"
 	"github.com/polds/factory/internal/store"
 )
@@ -82,14 +83,15 @@ func rehearse(t *testing.T, mode string) {
 	}
 	git := newChainGitHub(t)
 	boot := bootChain(t, string(price), model.URL, git.srv.URL, key)
-	ceiling := CeilingCents
+	request := boot.ceiling
 	if mode == "tiny" {
-		ceiling = 1
+		request = 1
 	}
 	before := calls
 	result, err := RunChain(ctx, ChainInput{
 		Server: boot.srv, Store: boot.st, DSN: boot.dsn, BaseURL: boot.base, ModelURL: model.URL,
-		Price: string(price), Tree: tree, RoleDir: dir, Ceiling: ceiling, Mode: mode,
+		Price: string(price), Tree: tree, RoleDir: dir,
+		Ceiling: request, DefinitionCeiling: boot.ceiling, Mode: mode,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +107,7 @@ func rehearse(t *testing.T, mode string) {
 		if calls-before < 1 {
 			t.Fatal("model was not called")
 		}
-		if result.Spent <= 0 || result.Spent > CeilingCents {
+		if result.Spent <= 0 || result.Spent > boot.ceiling {
 			t.Fatalf("spent %d", result.Spent)
 		}
 		if git.pulls() != 1 || !git.draft() {
@@ -129,10 +131,11 @@ func rehearse(t *testing.T, mode string) {
 }
 
 type chainBoot struct {
-	srv  *server.Server
-	st   *store.Store
-	base string
-	dsn  string
+	srv     *server.Server
+	st      *store.Store
+	base    string
+	dsn     string
+	ceiling int64
 }
 
 func bootChain(t *testing.T, price, modelURL, gitURL string, key *rsa.PrivateKey) chainBoot {
@@ -195,7 +198,11 @@ func bootChain(t *testing.T, price, modelURL, gitURL string, key *rsa.PrivateKey
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	return chainBoot{srv: srv, st: st, base: ts.URL, dsn: dsn}
+	loaded, diags := definition.LoadDir(def)
+	if loaded == nil || loaded.Factory.Budget == nil || loaded.Factory.Budget.CeilingCents < 1 {
+		t.Fatalf("definition ceiling: %+v", diags)
+	}
+	return chainBoot{srv: srv, st: st, base: ts.URL, dsn: dsn, ceiling: loaded.Factory.Budget.CeilingCents}
 }
 
 func baseDSN(t *testing.T, dsn string) string {
@@ -555,7 +562,8 @@ func TestOpenDraftMismatchIsFailed(t *testing.T) {
 	boot := bootChain(t, string(price), model.URL, git.srv.URL, key)
 	result, err := RunChain(ctx, ChainInput{
 		Server: boot.srv, Store: boot.st, DSN: boot.dsn, BaseURL: boot.base, ModelURL: model.URL,
-		Price: string(price), Tree: tree, RoleDir: dir, Ceiling: CeilingCents, Mode: "good",
+		Price: string(price), Tree: tree, RoleDir: dir,
+		Ceiling: boot.ceiling, DefinitionCeiling: boot.ceiling, Mode: "good",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -607,7 +615,8 @@ func rehearseSkip(t *testing.T) {
 	boot := bootChain(t, string(price), model.URL, git.srv.URL, key)
 	result, err := RunChain(ctx, ChainInput{
 		Server: boot.srv, Store: boot.st, DSN: boot.dsn, BaseURL: boot.base, ModelURL: model.URL,
-		Price: string(price), Tree: tree, RoleDir: dir, Ceiling: CeilingCents, Mode: "cancel", SkipCancel: true,
+		Price: string(price), Tree: tree, RoleDir: dir,
+		Ceiling: boot.ceiling, DefinitionCeiling: boot.ceiling, Mode: "cancel", SkipCancel: true,
 	})
 	if err != nil {
 		t.Fatal(err)

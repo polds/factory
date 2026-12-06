@@ -63,10 +63,14 @@ func writeChainArtifact(ctx context.Context, dir, work, head, pin, dsn, evidence
 	if err != nil {
 		return err
 	}
+	ceiling, err := scopeCeiling(ctx, dsn, invocationID)
+	if err != nil {
+		return err
+	}
 	manifest := ChainManifest{
 		Pin: pin, Head: head, Parent: parent, BundleSHA256: hex.EncodeToString(sum[:]),
 		Package: pkg, MutationPath: mutation,
-		SpendCents: spentCents(ctx, dsn, invocationID), CeilingCents: CeilingCents,
+		SpendCents: spentCents(ctx, dsn, invocationID), CeilingCents: ceiling,
 		EvidenceRun: evidenceErr == nil,
 	}
 	body, err := json.MarshalIndent(manifest, "", "  ")
@@ -93,8 +97,8 @@ func ValidateChainArtifact(dir string) (ChainManifest, error) {
 	if !manifest.EvidenceRun {
 		return ChainManifest{}, errors.New("oskar evidence was not a test execution")
 	}
-	if manifest.CeilingCents <= 0 {
-		manifest.CeilingCents = CeilingCents
+	if manifest.CeilingCents < 1 {
+		return ChainManifest{}, errors.New("ceiling is missing")
 	}
 	if manifest.SpendCents < 0 || manifest.SpendCents > manifest.CeilingCents {
 		return ChainManifest{}, errors.New("spend exceeds the ceiling")
@@ -255,6 +259,7 @@ func PublishFromDir(ctx context.Context, dir string) error {
 }
 
 func mintWriteToken(ctx context.Context, key *rsa.PrivateKey, appID, inst int64) (mintedToken, error) {
+	noteQueueMint()
 	repo, err := activeRepo()
 	if err != nil {
 		return mintedToken{}, err
@@ -385,9 +390,28 @@ func pushDraft(ctx context.Context, dir string, manifest ChainManifest, token, h
 		return err
 	}
 	defer func() { _ = res.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode != http.StatusCreated && res.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(res.Body, 200))
-		return fmt.Errorf("pull HTTP %d %s", res.StatusCode, strings.TrimSpace(string(msg)))
+		return fmt.Errorf("pull HTTP %d %s", res.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return requireDraftCreate(raw, manifest.Head)
+}
+
+// requireDraftCreate fails a create response that is not a draft or whose
+// head SHA is not the reviewed commit. The publisher does not merge, mark
+// ready, label, or review.
+func requireDraftCreate(body []byte, wantHead string) error {
+	var doc struct {
+		Draft bool `json:"draft"`
+		Head  struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil || !doc.Draft {
+		return errors.New("pull response is not a draft")
+	}
+	if wantHead == "" || !strings.EqualFold(doc.Head.SHA, wantHead) {
+		return errors.New("pull head sha mismatch")
 	}
 	return nil
 }

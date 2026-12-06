@@ -18,7 +18,6 @@ const (
 	DreamingPin   = "a18fbb6b0e29442872f09e704be996208d0e6e8d"
 	ModelID       = "nous/claude-sonnet-5.5"
 	ConfirmValue  = "factory-live"
-	CeilingCents  = int64(2500)
 	WMaxCents     = int64(250)
 	D6A           = "32bf972169c354d7f418e86178e43a24cdcfaf16"
 	D6B           = "85a4b843a7b7117e9f507ad1c0f6cef9b5d89686"

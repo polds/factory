@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/polds/factory/internal/definition"
@@ -48,6 +49,8 @@ func ReadDefs(primary, second string) error {
 		{"FACTORY_REF_PREFIX", left.Publish.RefPrefix},
 		{"FACTORY_ISSUE_KEY", left.Publish.IssueKey},
 		{"FACTORY_PRIMARY_NAME", left.Name},
+		{"PRIMARY_CEILING_CENTS", strconv.FormatInt(left.Budget.CeilingCents, 10)},
+		{"SECOND_CEILING_CENTS", strconv.FormatInt(right.Budget.CeilingCents, 10)},
 		{"ROLE_PIN", leftPins.Commit},
 		{"FACTORY_EVIDENCE_PACKAGE", strings.TrimPrefix(left.Evidence.Package, "./")},
 		{"FACTORY_EVIDENCE_MUTATION", left.Evidence.Mutation},
@@ -76,6 +79,9 @@ func loadFactoryPins(dir string) (definition.Factory, rolePins, error) {
 	factory := tree.Factory
 	if factory.Publish == nil || factory.Publish.Repo == nil || factory.Publish.IssueKey == "" || factory.Publish.RefPrefix == "" {
 		return definition.Factory{}, rolePins{}, fmt.Errorf("%s: publish repo, issue key, and ref prefix are required", dir)
+	}
+	if factory.Budget == nil || factory.Budget.CeilingCents < 1 {
+		return definition.Factory{}, rolePins{}, fmt.Errorf("%s: budget.ceilingCents is required", dir)
 	}
 	if factory.Evidence == nil || strings.TrimSpace(factory.Evidence.Package) == "" || strings.TrimSpace(factory.Evidence.Mutation) == "" {
 		return definition.Factory{}, rolePins{}, fmt.Errorf("%s: evidence package and mutation are required", dir)

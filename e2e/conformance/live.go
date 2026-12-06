@@ -144,8 +144,11 @@ func bootAndRunChain(ctx context.Context) error {
 	if strings.TrimSpace(os.Getenv("FACTORY_PRIMARY_NAME")) == "" {
 		return errors.New("missing FACTORY_PRIMARY_NAME")
 	}
-	if left.Budget == nil || left.Budget.CeilingCents < 1 {
-		return errors.New("primary budget.ceilingCents is required")
+	if err := admitRequestCeiling(left.Budget.CeilingCents, left.Budget.CeilingCents); err != nil {
+		return err
+	}
+	if right.Budget == nil || right.Budget.CeilingCents < 1 {
+		return errors.New("second budget.ceilingCents is required")
 	}
 	def, err := stageDefinition(primary)
 	if err != nil {
@@ -243,7 +246,8 @@ func bootAndRunChain(ctx context.Context) error {
 	result, err := RunLive(ctx, ChainInput{
 		Server: srv, Store: st, DSN: raw, BaseURL: "http://" + ln.Addr().String(),
 		APIKey: apiKey, ModelURL: modelURL, ModelKey: modelKey, Price: price,
-		Tree: tree, RoleDir: role, Ceiling: left.Budget.CeilingCents, Mode: "live",
+		Tree: tree, RoleDir: role, Ceiling: left.Budget.CeilingCents,
+		DefinitionCeiling: left.Budget.CeilingCents, Mode: "live",
 	})
 	if err != nil {
 		return err

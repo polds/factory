@@ -37,7 +37,11 @@ type ChainInput struct {
 	Price    string
 	Tree     definition.NativeTree
 	RoleDir  string
-	Ceiling  int64
+	// Ceiling is the run request's ceilingCents. DefinitionCeiling is
+	// budget.ceilingCents from that factory's definition file. A missing
+	// value is not filled from a harness constant.
+	Ceiling           int64
+	DefinitionCeiling int64
 	// Mode selects the stop: good, tiny, allowance, cancel, no-sentinel, compile.
 	Mode string
 	// SkipCancel is the mutation of the cancel rehearsal: the same chain
@@ -56,6 +60,11 @@ type ChainResult struct {
 // noteRehearsal runs at the start of the rehearsal chain. Live must not call
 // RunChain. Tests replace this to prove mode=live did not select it.
 var noteRehearsal = func() {}
+
+// noteQueueMint runs immediately before OpenNativeTree, which is the queue
+// seam, and before a publish token mint. admitRequestCeiling returns first,
+// so a missing or over-cap request never reaches either seam.
+var noteQueueMint = func() {}
 
 type openedSeat struct {
 	factoryUID string
@@ -151,9 +160,25 @@ func chooseFactory(fac []api.Factory) (api.Factory, error) {
 	return api.Factory{}, fmt.Errorf("missing factory %s", name)
 }
 
+// admitRequestCeiling refuses a missing definition ceiling, a missing
+// request ceiling, and a request above the definition. It does not clamp
+// and it does not substitute a default.
+func admitRequestCeiling(definitionCents, requestCents int64) error {
+	if definitionCents < 1 {
+		return errors.New("definition budget.ceilingCents is required")
+	}
+	if requestCents < 1 {
+		return errors.New("request ceilingCents is required")
+	}
+	if requestCents > definitionCents {
+		return errors.New("request ceilingCents exceeds definition budget.ceilingCents")
+	}
+	return nil
+}
+
 func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
-	if in.Ceiling <= 0 {
-		in.Ceiling = CeilingCents
+	if err := admitRequestCeiling(in.DefinitionCeiling, in.Ceiling); err != nil {
+		return openedSeat{}, err
 	}
 	if err := os.Setenv("FACTORY_ROLE_SOURCE", in.RoleDir); err != nil {
 		return openedSeat{}, err
@@ -226,6 +251,7 @@ func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 	if err != nil {
 		return openedSeat{}, err
 	}
+	noteQueueMint()
 	opened, err := in.Server.OpenNativeTree(ctx, factoryUID, inv.Row.ID, req)
 	if err != nil {
 		return openedSeat{}, fmt.Errorf("open tree: %w", err)
@@ -299,6 +325,20 @@ func draftOpened(ctx context.Context, dsn, invocationID string) bool {
 	var state string
 	err = conn.QueryRow(ctx, `SELECT state FROM draft_publications WHERE invocation_id = $1`, invocationID).Scan(&state)
 	return err == nil && state == string(store.DraftOpened)
+}
+
+func scopeCeiling(ctx context.Context, dsn, invocationID string) (int64, error) {
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	var ceiling int64
+	err = conn.QueryRow(ctx, `SELECT ceiling_cents FROM budget_scopes WHERE invocation_id = $1 AND kind = 'invocation'`, invocationID).Scan(&ceiling)
+	if err != nil || ceiling < 1 {
+		return 0, errors.New("invocation ceiling is missing")
+	}
+	return ceiling, nil
 }
 
 func spentCents(ctx context.Context, dsn, invocationID string) int64 {

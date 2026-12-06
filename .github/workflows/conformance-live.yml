@@ -11,8 +11,9 @@
 # the file-command files stored there.
 # The publish job holds the App key, fetches the pin through its
 # credential helper, and runs no seat. There is no job-level permissions
-# block. Repo names, ref prefixes, and pins are read from the two
-# definition directories. This file does not embed a repo name.
+# block. Repo names, ref prefixes, pins, and budget ceilings are read
+# from the two definition directories. This file does not embed a repo
+# name or a ceiling.
 name: conformance-live
 
 on:
