@@ -180,6 +180,9 @@ func (s *Server) applyDefaultRates(tree *definition.Tree) error {
 	if err != nil {
 		return err
 	}
+	if _, ok := parsed.WorstCaseCents(); !ok {
+		return errors.New("inference rates are not priced")
+	}
 	rates := &definition.InferenceRates{
 		PromptByteCap: parsed.PromptByteCap,
 		MaxTokens:     parsed.MaxTokens,

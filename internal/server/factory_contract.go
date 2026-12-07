@@ -117,6 +117,9 @@ func (c factoryContract) ratesJSON() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if _, ok := parsed.WorstCaseCents(); !ok {
+		return "", errors.New("inference rates are not priced")
+	}
 	encoded, err := json.Marshal(parsed)
 	if err != nil {
 		return "", err

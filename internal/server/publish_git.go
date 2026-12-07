@@ -252,11 +252,15 @@ func (g draftGit) listRemote(prefix string) (remoteHeads, error) {
 }
 
 func (g draftGit) pushCreate(sha, ref string) error {
-	if strings.HasPrefix(ref, "+") || strings.Contains(ref, " ") {
+	if !pushRefOK(ref) || !pushSHAOK(sha) {
 		return errors.New("git push ref")
 	}
 	spec := sha + ":refs/heads/" + ref
-	_, stderr, code, err := g.exec("push", g.remote, spec)
+	// Empty expect: the remote ref must be absent. A fast-forward of an
+	// existing ref is rejected, including one created after ls-remote.
+	lease := "--force-with-lease=refs/heads/" + ref + ":"
+	// Porcelain "=" is an existing ref, including one that already has this SHA.
+	stdout, stderr, code, err := g.exec("push", "--porcelain", lease, g.remote, spec)
 	if err != nil {
 		return err
 	}
@@ -267,5 +271,50 @@ func (g draftGit) pushCreate(sha, ref string) error {
 		}
 		return fmt.Errorf("git push: %s", text)
 	}
+	if !porcelainCreated(stdout) {
+		return errors.New("git push: ref exists")
+	}
 	return nil
+}
+
+func porcelainCreated(stdout string) bool {
+	created := false
+	for _, line := range strings.Split(stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line == "Done" {
+			continue
+		}
+		flag, _, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		switch flag {
+		case "*":
+			created = true
+		default:
+			return false
+		}
+	}
+	return created
+}
+
+func pushRefOK(ref string) bool {
+	if ref == "" || strings.HasPrefix(ref, "+") || strings.HasPrefix(ref, "-") {
+		return false
+	}
+	return !strings.ContainsAny(ref, " \t\r\n:")
+}
+
+func pushSHAOK(sha string) bool {
+	if len(sha) != 40 {
+		return false
+	}
+	for _, r := range sha {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f', r >= 'A' && r <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
 }

@@ -123,8 +123,12 @@ func TestPublisherRouteAllowlist(t *testing.T) {
 		if _, ok := fix.mem.objs[fix.objectKey]; ok {
 			t.Fatal("bundle remained after open")
 		}
-		if strings.Contains(logBuf.String(), publishToken) || strings.Contains(wrap.text(t), "LEAK") || strings.Contains(wrap.text(t), "BAD_KEY") || strings.Contains(wrap.text(t), "BEARER") || strings.Contains(wrap.text(t), "--force") {
+		text := wrap.text(t)
+		if strings.Contains(logBuf.String(), publishToken) || strings.Contains(text, "LEAK") || strings.Contains(text, "BAD_KEY") || strings.Contains(text, "BEARER") || pushArgsForce(text) {
 			t.Fatal("token, bearer auth, parent git config, or force push")
+		}
+		if !createOnlyPushLogged(text) {
+			t.Fatal("push was not create-only")
 		}
 		if !strings.Contains(wrap.text(t), "KEY_OK") || !strings.Contains(wrap.text(t), "VALUE_OK") || !strings.Contains(wrap.text(t), "core.hooksPath=") {
 			t.Fatal("git env config or hooks path missing")

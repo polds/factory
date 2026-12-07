@@ -118,6 +118,14 @@ func rateFor(name string, data []infoEntry, idxs []int) (harness.ModelRate, bool
 	for _, i := range idxs {
 		infos = append(infos, data[i].Info)
 	}
+	// A gateway reports 0 where the rate is missing. Reject that deployment
+	// before the max, so a priced sibling cannot set W and under-meter it.
+	for _, info := range infos {
+		in, out, ok := inputOutput(info)
+		if !ok || (in.Sign() == 0 && out.Sign() == 0) {
+			return harness.ModelRate{}, false
+		}
+	}
 	in, ok := requiredMaxField(infos, "input_cost_per_token")
 	if !ok {
 		return harness.ModelRate{}, false
@@ -227,6 +235,30 @@ func maxAbove(infos []map[string]json.RawMessage, input bool) ([]string, bool) {
 		out = append(out, text)
 	}
 	return out, true
+}
+
+func inputOutput(info map[string]json.RawMessage) (in, out *big.Rat, ok bool) {
+	in, ok = requiredRate(info, "input_cost_per_token")
+	if !ok {
+		return nil, nil, false
+	}
+	out, ok = requiredRate(info, "output_cost_per_token")
+	return in, out, ok
+}
+
+func requiredRate(info map[string]json.RawMessage, key string) (*big.Rat, bool) {
+	if info == nil {
+		return nil, false
+	}
+	raw, exists := info[key]
+	if !exists {
+		return nil, false
+	}
+	text := rawNumber(raw)
+	if text == "" || text == "null" {
+		return nil, false
+	}
+	return parseRate(text)
 }
 
 func parseRate(raw string) (*big.Rat, bool) {

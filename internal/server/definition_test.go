@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"testing"
+
+	"github.com/polds/factory/internal/definition"
 )
 
 func TestAPIStagingBootstrapResolvesToken(t *testing.T) {
@@ -252,4 +254,29 @@ func publishNamed(t *testing.T, env *env, name string) string {
 		t.Fatal("factory id empty")
 	}
 	return fac.ID
+}
+
+func TestApplyDefaultRatesRejectsZeroDocument(t *testing.T) {
+	zero := `{"prompt_byte_cap":400000,"max_tokens":8192,"models":[{"name":"m","input_cost_per_token":"0","output_cost_per_token":"0"}]}`
+	srv := &Server{cfg: Config{DefaultRates: zero}}
+	tree := &definition.Tree{}
+	if err := srv.applyDefaultRates(tree); err == nil {
+		t.Fatal("zero chart default applied")
+	}
+	if tree.Factory.Inference != nil && tree.Factory.Inference.Rates != nil {
+		t.Fatal("zero rates were copied")
+	}
+	sibling := `{"prompt_byte_cap":400000,"max_tokens":8192,"models":[{"name":"m","input_cost_per_token":"0.0","output_cost_per_token":"0.000"},{"name":"f","input_cost_per_token":"0.000003","output_cost_per_token":"0.000015"}]}`
+	srv.cfg.DefaultRates = sibling
+	if err := srv.applyDefaultRates(tree); err == nil {
+		t.Fatal("zero sibling chart default applied")
+	}
+	priced := `{"prompt_byte_cap":400000,"max_tokens":8192,"models":[{"name":"priced","input_cost_per_token":"0.000003","output_cost_per_token":"0.000015"}]}`
+	srv.cfg.DefaultRates = priced
+	if err := srv.applyDefaultRates(tree); err != nil {
+		t.Fatal(err)
+	}
+	if tree.Factory.Inference == nil || tree.Factory.Inference.Rates == nil || len(tree.Factory.Inference.Rates.Models) != 1 || tree.Factory.Inference.Rates.Models[0].Name != "priced" {
+		t.Fatalf("rates %+v", tree.Factory.Inference)
+	}
 }

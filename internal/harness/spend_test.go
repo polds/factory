@@ -142,3 +142,45 @@ func TestScrubEnvDropsSpend(t *testing.T) {
 		t.Fatalf("scrub %v", out)
 	}
 }
+
+func TestParseSpendPriceRejectsZeroRates(t *testing.T) {
+	const head = `{"prompt_byte_cap":400000,"max_tokens":8192,"models":`
+	reject := []struct {
+		name string
+		raw  string
+	}{
+		{"lone", head + `[{"name":"m","input_cost_per_token":"0","output_cost_per_token":"0"}]}`},
+		{"sibling", head + `[{"name":"m","input_cost_per_token":"0","output_cost_per_token":"0"},{"name":"f","input_cost_per_token":"0.000003","output_cost_per_token":"0.000015"}]}`},
+		{"decimal", head + `[{"name":"m","input_cost_per_token":"0.0","output_cost_per_token":"0.000"}]}`},
+		{"null", head + `[{"name":"m","input_cost_per_token":null,"output_cost_per_token":null}]}`},
+		{"missing", head + `[{"name":"m"}]}`},
+		{"negative", head + `[{"name":"m","input_cost_per_token":"-1","output_cost_per_token":"0.000004"}]}`},
+	}
+	for _, tc := range reject {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseSpendPrice(tc.raw); err == nil {
+				t.Fatal("document was priced")
+			}
+			var price SpendPrice
+			if err := json.Unmarshal([]byte(tc.raw), &price); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := price.WorstCaseCents(); ok {
+				t.Fatal("worst case accepted the document")
+			}
+		})
+	}
+	oneSide := head + `[{"name":"m","input_cost_per_token":"0","output_cost_per_token":"0.000004"}]}`
+	price, err := ParseSpendPrice(oneSide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, ok := price.WorstCaseCents()
+	if !ok || w != 4 {
+		t.Fatalf("W=%d ok=%v", w, ok)
+	}
+	pricedZero := head + `[{"name":"m","input_cost_per_token":"0.000001","output_cost_per_token":"0"}]}`
+	if _, err := ParseSpendPrice(pricedZero); err != nil {
+		t.Fatal(err)
+	}
+}
