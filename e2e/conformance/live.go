@@ -26,17 +26,18 @@ import (
 	"github.com/polds/factory/internal/api"
 	"github.com/polds/factory/internal/artifacts"
 	"github.com/polds/factory/internal/coordination"
+	"github.com/polds/factory/internal/definition"
 	"github.com/polds/factory/internal/harness"
 	"github.com/polds/factory/internal/server"
 	"github.com/polds/factory/internal/store"
 )
 
-// checkoutDreaming fetches pin into dir with the publisher git runner.
+// checkoutPin fetches pin into dir with the publisher git runner.
 // header is the P4 read token's Authorization value and is never placed in
 // argv. A directory whose HEAD is already pin is left untouched, so an
 // offline fixture is not replaced. The workflow points dir at
-// $RUNNER_TEMP/dreaming-src, which is not an artifact path.
-func checkoutDreaming(ctx context.Context, header, remote, dir, pin string) error {
+// $RUNNER_TEMP/role-src, which is not an artifact path.
+func checkoutPin(ctx context.Context, header, remote, dir, pin string) error {
 	dir = strings.TrimSpace(dir)
 	pin = strings.TrimSpace(pin)
 	remote = strings.TrimSpace(remote)
@@ -85,10 +86,6 @@ func bootAndRunChain(ctx context.Context) error {
 		return errors.New("FACTORY_DATABASE_URL is required")
 	}
 	role := strings.TrimSpace(os.Getenv("FACTORY_ROLE_SOURCE"))
-	tree, _, _, err := LoadTree(role)
-	if err != nil {
-		return err
-	}
 	chainOnly := strings.TrimSpace(os.Getenv("FACTORY_CHAIN_OUT")) != ""
 	var appID int64
 	var key *rsa.PrivateKey
@@ -144,11 +141,27 @@ func bootAndRunChain(ctx context.Context) error {
 	if strings.TrimSpace(os.Getenv("FACTORY_PRIMARY_NAME")) == "" {
 		return errors.New("missing FACTORY_PRIMARY_NAME")
 	}
-	if err := admitRequestCeiling(left.Budget.CeilingCents, left.Budget.CeilingCents); err != nil {
+	if err := refuseWidgetFixture(primary); err != nil {
 		return err
 	}
-	if right.Budget == nil || right.Budget.CeilingCents < 1 {
-		return errors.New("second budget.ceilingCents is required")
+	if err := refuseWidgetFixture(second); err != nil {
+		return err
+	}
+	leftRequest, err := bindLiveCeilings(left.Budget.CeilingCents, "FACTORY_REQUEST_CEILING_CENTS", "PRIMARY_CEILING_CENTS")
+	if err != nil {
+		return err
+	}
+	rightRequest, err := bindLiveCeilings(right.Budget.CeilingCents, "FACTORY_SECOND_REQUEST_CEILING_CENTS", "SECOND_CEILING_CENTS")
+	if err != nil {
+		return err
+	}
+	leftModel, err := factoryModel(left)
+	if err != nil {
+		return err
+	}
+	spendCap := left.Budget.CeilingCents
+	if right.Budget != nil && right.Budget.CeilingCents > spendCap {
+		spendCap = right.Budget.CeilingCents
 	}
 	def, err := stageDefinition(primary)
 	if err != nil {
@@ -175,7 +188,7 @@ func bootAndRunChain(ctx context.Context) error {
 		DatabaseURL: pool, APIKey: apiKey, WorkerAPIKey: workerKey,
 		DefinitionPath: def, TaskServerURL: "http://127.0.0.1:1",
 		InferenceBaseURL: modelURL, InferenceAPIKey: modelKey,
-		InferenceModel: ModelID, SpendCapCents: WMaxCents,
+		InferenceModel: leftModel, SpendCapCents: spendCap,
 		WorkerPool: "standard", WorkerPlatform: "linux",
 		WorkerMaxConcurrent: 2, ScheduleGate: make(chan struct{}), Console: "off",
 		GitHubAppID: appID, GitHubAppKey: key, GitHubTokenMode: "app",
@@ -243,24 +256,101 @@ func bootAndRunChain(ctx context.Context) error {
 		return errors.New("both definition factories must be registered")
 	}
 	scrubDriverSecrets()
-	result, err := RunLive(ctx, ChainInput{
-		Server: srv, Store: st, DSN: raw, BaseURL: "http://" + ln.Addr().String(),
-		APIKey: apiKey, ModelURL: modelURL, ModelKey: modelKey, Price: price,
-		Tree: tree, RoleDir: role, Ceiling: left.Budget.CeilingCents,
-		DefinitionCeiling: left.Budget.CeilingCents, Mode: "live",
-	})
-	if err != nil {
-		return err
+	baseOut := strings.TrimSpace(os.Getenv("FACTORY_CHAIN_OUT"))
+	type liveSide struct {
+		dir, role string
+		factory   definition.Factory
+		pins      rolePins
+		request   int64
 	}
-	if strings.TrimSpace(os.Getenv("FACTORY_CHAIN_OUT")) == "" && !result.Published {
-		return errors.New("live chain did not publish")
+	sides := []liveSide{
+		{dir: primary, role: role, factory: left, pins: leftPins, request: leftRequest},
+		{dir: second, role: secondRole, factory: right, pins: rightPins, request: rightRequest},
 	}
-	return nil
+	var ran []ChainResult
+	for _, side := range sides {
+		result, err := runOneFactory(ctx, side.dir, side.role, side.factory, side.pins, side.request, srv, st, raw, "http://"+ln.Addr().String(), apiKey, modelURL, modelKey, price, baseOut)
+		if err != nil {
+			return err
+		}
+		ran = append(ran, result)
+	}
+	if len(ran) != 2 {
+		return errors.New("both definition factories must run")
+	}
+	return proveLiveIsolation(ctx, "http://"+ln.Addr().String(), st, ran[0], ran[1], left.Budget.CeilingCents, right.Budget.CeilingCents)
 }
 
-// RunLive is the mode=live chain. It refuses every rehearsal mode. Viktor's
-// harness commits on top of the pin checkout, and Oskar's harness runs go test.
-// Evidence rows come from that execution. Nothing is inserted by hand.
+func runOneFactory(ctx context.Context, dir, role string, factory definition.Factory, pins rolePins, request int64, srv *server.Server, st *store.Store, dsn, base, apiKey, modelURL, modelKey, price, baseOut string) (ChainResult, error) {
+	title, err := factoryTitle(factory)
+	if err != nil {
+		return ChainResult{}, err
+	}
+	model, err := factoryModel(factory)
+	if err != nil {
+		return ChainResult{}, err
+	}
+	goal, err := loadGoalFile(dir)
+	if err != nil {
+		return ChainResult{}, err
+	}
+	tree, _, _, err := LoadTree(role, factory)
+	if err != nil {
+		return ChainResult{}, err
+	}
+	if err := os.Setenv("FACTORY_PRIMARY_NAME", factory.Name); err != nil {
+		return ChainResult{}, err
+	}
+	if err := os.Setenv("FACTORY_PUBLISH_DRAFT_REPO", repoID(factory)); err != nil {
+		return ChainResult{}, err
+	}
+	if err := os.Setenv("FACTORY_REF_PREFIX", factory.Publish.RefPrefix); err != nil {
+		return ChainResult{}, err
+	}
+	if err := os.Setenv("FACTORY_ISSUE_KEY", factory.Publish.IssueKey); err != nil {
+		return ChainResult{}, err
+	}
+	if err := os.Setenv("FACTORY_EVIDENCE_PACKAGE", strings.TrimPrefix(factory.Evidence.Package, "./")); err != nil {
+		return ChainResult{}, err
+	}
+	if err := os.Setenv("FACTORY_EVIDENCE_MUTATION", factory.Evidence.Mutation); err != nil {
+		return ChainResult{}, err
+	}
+	if err := os.Setenv("ROLE_PIN", pins.Commit); err != nil {
+		return ChainResult{}, err
+	}
+	if err := os.Setenv("FACTORY_ROLE_SOURCE", role); err != nil {
+		return ChainResult{}, err
+	}
+	if err := os.Setenv("FACTORY_PUBLISH_TITLE", title); err != nil {
+		return ChainResult{}, err
+	}
+	if baseOut != "" {
+		sub := filepath.Join(baseOut, factory.Name)
+		if err := os.Setenv("FACTORY_CHAIN_OUT", sub); err != nil {
+			return ChainResult{}, err
+		}
+	}
+	result, err := RunLive(ctx, ChainInput{
+		Server: srv, Store: st, DSN: dsn, BaseURL: base,
+		APIKey: apiKey, ModelURL: modelURL, ModelKey: modelKey, Price: price,
+		Tree: tree, RoleDir: role, Ceiling: request,
+		DefinitionCeiling: factory.Budget.CeilingCents, Mode: "live",
+		Model: model, Title: title, Goal: goal,
+	})
+	if err != nil {
+		return ChainResult{}, err
+	}
+	if baseOut == "" && !result.Published {
+		return ChainResult{}, errors.New("live chain did not publish")
+	}
+	return result, nil
+}
+
+// RunLive is the mode=live chain. It refuses every rehearsal mode. The
+// writer harness commits on top of the pin checkout, and the reviewer
+// harness runs go test. Evidence rows come from that execution. Nothing
+// is inserted by hand.
 func RunLive(ctx context.Context, in ChainInput) (ChainResult, error) {
 	if rehearsalMode(in.Mode) {
 		return ChainResult{}, errors.New("live refused the rehearsal chain")
@@ -268,11 +358,11 @@ func RunLive(ctx context.Context, in ChainInput) (ChainResult, error) {
 	if err := prepareChainOut(); err != nil {
 		return ChainResult{}, err
 	}
-	seat, err := openViktor(ctx, in)
+	seat, err := openWriter(ctx, in)
 	if err != nil {
 		return ChainResult{}, err
 	}
-	work, err := os.MkdirTemp("", "dreaming-live-work-")
+	work, err := os.MkdirTemp("", "factory-live-work-")
 	if err != nil {
 		return ChainResult{}, err
 	}
@@ -281,7 +371,7 @@ func RunLive(ctx context.Context, in ChainInput) (ChainResult, error) {
 	if err := clonePin(in.RoleDir, work); err != nil {
 		return ChainResult{}, err
 	}
-	sha, err := runViktorHarness(ctx, in, seat, work)
+	sha, err := runWriterHarness(ctx, in, seat, work)
 	if err != nil {
 		return ChainResult{}, err
 	}
@@ -290,32 +380,32 @@ func RunLive(ctx context.Context, in ChainInput) (ChainResult, error) {
 		head, _ := gitRev(work, "HEAD")
 		return ChainResult{}, fmt.Errorf("published commit %s parent %q is not the pin %s", head, parent, pin)
 	}
-	oskarRun, oskarExec, err := delegateOskar(ctx, in, seat)
+	reviewRun, reviewExec, err := delegateReviewer(ctx, in, seat)
 	if err != nil {
 		return ChainResult{}, err
 	}
-	if err := runOskarHarness(ctx, in, oskarRun, "oskar-"+seat.token, work); err != nil {
+	if err := runReviewerHarness(ctx, in, reviewRun, "review-"+seat.token, work); err != nil {
 		return ChainResult{}, err
 	}
-	if err := evidenceRan(ctx, in.DSN, oskarRun); err != nil {
+	if err := evidenceRan(ctx, in.DSN, reviewRun); err != nil {
 		return ChainResult{}, err
 	}
 	chainOnly := strings.TrimSpace(os.Getenv("FACTORY_CHAIN_OUT")) != ""
 	if chainOnly {
-		if err := writeChainArtifact(ctx, os.Getenv("FACTORY_CHAIN_OUT"), work, sha, pin, in.DSN, oskarRun, seat.invID); err != nil {
+		if err := writeChainArtifact(ctx, os.Getenv("FACTORY_CHAIN_OUT"), work, sha, pin, in.DSN, reviewRun, seat.invID); err != nil {
 			return ChainResult{}, err
 		}
 		_ = os.Unsetenv("FACTORY_PUBLISH_DRAFT_REPO")
 	}
-	_ = oskarExec
-	rootExec, err := in.Store.StartExecution(ctx, seat.rootRun, "dreaming-worker", hashToken("root-"+seat.token))
+	_ = reviewExec
+	rootExec, err := in.Store.StartExecution(ctx, seat.rootRun, "factory-worker", hashToken("root-"+seat.token))
 	for try := 0; err != nil && strings.Contains(err.Error(), "queued") && try < 40; try++ {
 		time.Sleep(50 * time.Millisecond)
 		if _, leaseErr := in.Store.Lease(ctx, "default", time.Minute, 8); leaseErr != nil {
 			err = leaseErr
 			continue
 		}
-		rootExec, err = in.Store.StartExecution(ctx, seat.rootRun, "dreaming-worker", hashToken("root-"+seat.token))
+		rootExec, err = in.Store.StartExecution(ctx, seat.rootRun, "factory-worker", hashToken("root-"+seat.token))
 	}
 	if err != nil {
 		return ChainResult{}, err
@@ -326,12 +416,12 @@ func RunLive(ctx context.Context, in ChainInput) (ChainResult, error) {
 	_, completeErr := in.Server.CompleteNative(ctx, seat.factoryUID, seat.rootTask, false)
 	published := completeErr == nil && draftOpened(ctx, in.DSN, seat.invID)
 	if chainOnly {
-		return ChainResult{X: sha, Published: false, JoinRefused: true, Spent: spentCents(ctx, in.DSN, seat.invID)}, nil
+		return ChainResult{X: sha, Published: false, JoinRefused: true, Spent: spentCents(ctx, in.DSN, seat.invID), FactoryID: seat.factoryUID, InvocationID: seat.invID, RunID: seat.writerRun}, nil
 	}
 	if !published {
 		return ChainResult{}, errors.New("live chain did not publish")
 	}
-	return ChainResult{X: sha, Published: true, JoinRefused: true, Spent: spentCents(ctx, in.DSN, seat.invID)}, nil
+	return ChainResult{X: sha, Published: true, JoinRefused: true, Spent: spentCents(ctx, in.DSN, seat.invID), FactoryID: seat.factoryUID, InvocationID: seat.invID, RunID: seat.writerRun}, nil
 }
 
 func rehearsalMode(mode string) bool {
@@ -351,8 +441,8 @@ func clonePin(role, dest string) error {
 		return fmt.Errorf("clone pin: %s", strings.TrimSpace(string(out)))
 	}
 	for _, pair := range [][2]string{
-		{"user.email", "dreaming@example.com"},
-		{"user.name", "dreaming"},
+		{"user.email", "factory@example.com"},
+		{"user.name", "factory"},
 		{"commit.gpgsign", "false"},
 	} {
 		cfg := exec.Command("git", "-C", dest, "config", pair[0], pair[1])
@@ -373,22 +463,22 @@ func gitRev(dir, rev string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func runViktorHarness(ctx context.Context, in ChainInput, seat openedSeat, work string) (string, error) {
-	rt, err := os.MkdirTemp("", "dreaming-live-rt-")
+func runWriterHarness(ctx context.Context, in ChainInput, seat openedSeat, work string) (string, error) {
+	rt, err := os.MkdirTemp("", "factory-live-rt-")
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = os.RemoveAll(rt) }()
-	home, err := os.MkdirTemp("", "dreaming-live-home-")
+	home, err := os.MkdirTemp("", "factory-live-home-")
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = os.RemoveAll(home) }()
-	goal, err := viktorGoal()
+	goal, err := writerGoal(in.Goal)
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(harness.TaskFile{Prompt: goal, ModelID: ModelID})
+	raw, err := json.Marshal(harness.TaskFile{Prompt: goal, ModelID: in.Model})
 	if err != nil {
 		return "", err
 	}
@@ -399,13 +489,13 @@ func runViktorHarness(ctx context.Context, in ChainInput, seat openedSeat, work 
 	if err := handToSeat(work, home, rt); err != nil {
 		return "", err
 	}
-	code, stderr, err := execHarness(ctx, []string{"--task-id", seat.viktorRun, "--model", ModelID},
-		harnessEnv(in.BaseURL, seat.viktorRun, seat.token,
+	code, stderr, err := execHarness(ctx, []string{"--task-id", seat.writerRun, "--model", in.Model},
+		harnessEnv(in.BaseURL, seat.writerRun, seat.token,
 			"HOME="+home,
 			"FACTORY_RUNTIME_DIR="+rt,
 			"OPENAI_BASE_URL="+in.ModelURL,
 			"OPENAI_API_KEY="+in.ModelKey,
-			harness.EnvSpendURL+"="+in.BaseURL+"/api/v1/agent/runs/"+seat.viktorRun+"/spend",
+			harness.EnvSpendURL+"="+in.BaseURL+"/api/v1/agent/runs/"+seat.writerRun+"/spend",
 			harness.EnvSpendPrice+"="+in.Price,
 			"FACTORY_MAX_TURNS=2",
 			"FACTORY_TASK_PROMPT="+goal,
@@ -418,34 +508,38 @@ func runViktorHarness(ctx context.Context, in ChainInput, seat openedSeat, work 
 		if len(msg) > 400 {
 			msg = msg[len(msg)-400:]
 		}
-		return "", fmt.Errorf("viktor harness exit %d: %s", code, msg)
+		return "", fmt.Errorf("writer harness exit %d: %s", code, msg)
 	}
 	return gitRev(work, "HEAD")
 }
 
-func delegateOskar(ctx context.Context, in ChainInput, seat openedSeat) (string, string, error) {
-	oskar, err := in.Server.DelegateNative(ctx, seat.factoryUID, seat.rootTask, api.NativeDelegateRequest{
-		Assignee: "oskar-lindgren", IdempotencyKey: seat.key + "-oskar", JoinPolicy: store.JoinFailParent,
+func delegateReviewer(ctx context.Context, in ChainInput, seat openedSeat) (string, string, error) {
+	if strings.TrimSpace(in.Tree.Reviewer) == "" {
+		return "", "", fmt.Errorf("native.reviewer is required")
+	}
+	noteDelegate(in.Tree.Reviewer)
+	reviewer, err := in.Server.DelegateNative(ctx, seat.factoryUID, seat.rootTask, api.NativeDelegateRequest{
+		Assignee: in.Tree.Reviewer, IdempotencyKey: seat.key + "-reviewer", JoinPolicy: store.JoinFailParent,
 	})
 	if err != nil {
-		return "", "", fmt.Errorf("delegate oskar: %w", err)
+		return "", "", fmt.Errorf("delegate reviewer: %w", err)
 	}
-	act, err := coordination.ClaimActivation(ctx, in.Store, oskar.ChildID, store.ClaimInput{AgentID: seat.agentID})
+	act, err := coordination.ClaimActivation(ctx, in.Store, reviewer.ChildID, store.ClaimInput{AgentID: seat.agentID})
 	if err != nil {
 		return "", "", err
 	}
 	if _, err := in.Store.Lease(ctx, "default", time.Minute, 8); err != nil {
 		return "", "", err
 	}
-	exec, err := in.Store.StartExecution(ctx, act.RunID, "dreaming-worker", hashToken("oskar-"+seat.token))
+	exec, err := in.Store.StartExecution(ctx, act.RunID, "factory-worker", hashToken("review-"+seat.token))
 	if err != nil {
 		return "", "", err
 	}
 	return act.RunID, exec.ID, nil
 }
 
-func runOskarHarness(ctx context.Context, in ChainInput, runID, token, work string) error {
-	rt, err := os.MkdirTemp("", "dreaming-live-oskar-")
+func runReviewerHarness(ctx context.Context, in ChainInput, runID, token, work string) error {
+	rt, err := os.MkdirTemp("", "factory-live-review-")
 	if err != nil {
 		return err
 	}
@@ -468,7 +562,7 @@ func runOskarHarness(ctx context.Context, in ChainInput, runID, token, work stri
 	if err := os.WriteFile(filepath.Join(rt, "task.json"), raw, 0o600); err != nil {
 		return err
 	}
-	home, err := os.MkdirTemp("", "dreaming-oskar-home-")
+	home, err := os.MkdirTemp("", "factory-review-home-")
 	if err != nil {
 		return err
 	}
@@ -490,7 +584,7 @@ func runOskarHarness(ctx context.Context, in ChainInput, runID, token, work stri
 		if len(msg) > 400 {
 			msg = msg[len(msg)-400:]
 		}
-		return fmt.Errorf("oskar harness exit %d: %s", code, msg)
+		return fmt.Errorf("reviewer harness exit %d: %s", code, msg)
 	}
 	return nil
 }
@@ -502,10 +596,9 @@ func liveGitHubBase(chainOnly bool) string {
 	return strings.TrimSpace(os.Getenv("FACTORY_GITHUB_API_BASE"))
 }
 
-func viktorGoal() (string, error) {
-	goal, err := LoadGoal()
-	if err != nil {
-		return "", err
+func writerGoal(goal string) (string, error) {
+	if strings.TrimSpace(goal) == "" {
+		return "", fmt.Errorf("goal is required")
 	}
 	mutation, err := configuredMutation()
 	if err != nil {
@@ -517,6 +610,133 @@ func viktorGoal() (string, error) {
 	}
 	return goal + "\n\nThe test file path is " + mutation + ".\nThe package directory is " + pkg + ".\n", nil
 }
+
+func proveLiveIsolation(ctx context.Context, base string, st *store.Store, left, right ChainResult, leftCeiling, rightCeiling int64) error {
+	if left.RunID == "" || right.RunID == "" || left.InvocationID == "" || right.InvocationID == "" {
+		return errors.New("live isolation is missing a run")
+	}
+	factories, err := factoryIDs(ctx, st, left.FactoryID, right.FactoryID)
+	if err != nil {
+		return err
+	}
+	leftKey, err := scopedKey(ctx, st, factories[left.FactoryID])
+	if err != nil {
+		return err
+	}
+	rightKey, err := scopedKey(ctx, st, factories[right.FactoryID])
+	if err != nil {
+		return err
+	}
+	if err := empty404(ctx, base, leftKey, right.RunID); err != nil {
+		return err
+	}
+	if err := empty404(ctx, base, rightKey, left.RunID); err != nil {
+		return err
+	}
+	if err := chargeLeavesOther(ctx, base, st, leftKey, factories[left.FactoryID], left.InvocationID, leftCeiling, factories[right.FactoryID]); err != nil {
+		return err
+	}
+	return chargeLeavesOther(ctx, base, st, rightKey, factories[right.FactoryID], right.InvocationID, rightCeiling, factories[left.FactoryID])
+}
+
+func factoryIDs(ctx context.Context, st *store.Store, names ...string) (map[string]string, error) {
+	rows, err := st.ListFactories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, row := range rows {
+		out[row.Name] = row.ID
+		out[row.ID] = row.ID
+	}
+	for _, name := range names {
+		if out[name] == "" {
+			return nil, fmt.Errorf("factory %s is not registered", name)
+		}
+	}
+	return out, nil
+}
+
+func scopedKey(ctx context.Context, st *store.Store, factoryID string) (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	token := "fk_" + hex.EncodeToString(raw[:])
+	if err := st.PutFactoryKey(ctx, factoryID, token); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+func empty404(ctx context.Context, base, key, runID string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/v1/agent/runs/"+url.PathEscape(runID), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode != http.StatusNotFound || len(bytes.TrimSpace(body)) != 0 {
+		return fmt.Errorf("cross-factory run status %d", res.StatusCode)
+	}
+	noteIsolation("404")
+	return nil
+}
+
+func chargeLeavesOther(ctx context.Context, base string, st *store.Store, key, factoryID, invocationID string, ceiling int64, otherID string) error {
+	before, err := st.FactoryBudget(ctx, factoryID, "")
+	if err != nil {
+		return err
+	}
+	otherBefore, err := st.FactoryBudget(ctx, otherID, "")
+	if err != nil {
+		return err
+	}
+	body := fmt.Sprintf(`{"idempotencyKey":"live-iso-%s","cents":1,"ceilingCents":%d,"scopeIds":[%q]}`, factoryID, ceiling, "invocation:"+invocationID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/api/v1/factory/"+url.PathEscape(factoryID)+"/invocations/"+url.PathEscape(invocationID)+"/budget/reserve", strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("live charge status %d", res.StatusCode)
+	}
+	_ = raw
+	after, err := st.FactoryBudget(ctx, factoryID, "")
+	if err != nil {
+		return err
+	}
+	otherAfter, err := st.FactoryBudget(ctx, otherID, "")
+	if err != nil {
+		return err
+	}
+	if otherAfter.SpentCents != otherBefore.SpentCents || otherAfter.ReservedCents != otherBefore.ReservedCents {
+		return errors.New("charge changed the other factory budget")
+	}
+	if after.SpentCents > ceiling || after.ReservedCents > ceiling {
+		return errors.New("counted spend exceeds the definition ceiling")
+	}
+	if after.ReservedCents <= before.ReservedCents && after.SpentCents <= before.SpentCents {
+		return errors.New("charge was not recorded")
+	}
+	noteIsolation("budget")
+	return nil
+}
+
+// noteIsolation records each live isolation check that passed.
+var noteIsolation = func(check string) {}
 
 func scrubDriverSecrets() {
 	for _, name := range []string{

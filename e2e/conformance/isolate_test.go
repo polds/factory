@@ -193,8 +193,8 @@ func TestWidgetIsolation(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("own reserve %d %s", status, body)
 	}
-	if backend.widgetReserved != 15 || backend.dreamReserved != 0 || backend.dreamSpent != 0 {
-		t.Fatalf("caps widget reserved %d dream reserved %d dream spent %d", backend.widgetReserved, backend.dreamReserved, backend.dreamSpent)
+	if backend.widgetReserved != 15 || backend.widgetSpent != 15 || backend.dreamReserved != 0 || backend.dreamSpent != 0 {
+		t.Fatalf("caps widget reserved %d spent %d dream reserved %d spent %d", backend.widgetReserved, backend.widgetSpent, backend.dreamReserved, backend.dreamSpent)
 	}
 
 	swapped := filepath.Join(t.TempDir(), "widget")
@@ -258,10 +258,11 @@ func attestWidget(t *testing.T) {
 }
 
 type isoBackend struct {
-	dream, widget                             definition.Factory
-	starts, schedules, applies, puts          int
-	decides, replays, reserves                int
-	widgetReserved, dreamReserved, dreamSpent int64
+	dream, widget                    definition.Factory
+	starts, schedules, applies, puts int
+	decides, replays, reserves       int
+	widgetReserved, widgetSpent      int64
+	dreamReserved, dreamSpent        int64
 }
 
 func newIsoBackend(dream, widget definition.Factory) *isoBackend {
@@ -452,8 +453,10 @@ func (b *isoBackend) ReserveNative(_ context.Context, factoryUID, _ string, req 
 	switch factoryUID {
 	case "fac_widget":
 		b.widgetReserved += req.Cents
+		b.widgetSpent += req.Cents
 	case "fac_dream":
 		b.dreamReserved += req.Cents
+		b.dreamSpent += req.Cents
 	}
 	return api.NativeReservation{ID: "hold", Cents: req.Cents}, nil
 }

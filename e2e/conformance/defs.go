@@ -80,9 +80,6 @@ func loadFactoryPins(dir string) (definition.Factory, rolePins, error) {
 	if factory.Publish == nil || factory.Publish.Repo == nil || factory.Publish.IssueKey == "" || factory.Publish.RefPrefix == "" {
 		return definition.Factory{}, rolePins{}, fmt.Errorf("%s: publish repo, issue key, and ref prefix are required", dir)
 	}
-	if factory.Budget == nil || factory.Budget.CeilingCents < 1 {
-		return definition.Factory{}, rolePins{}, fmt.Errorf("%s: budget.ceilingCents is required", dir)
-	}
 	if factory.Evidence == nil || strings.TrimSpace(factory.Evidence.Package) == "" || strings.TrimSpace(factory.Evidence.Mutation) == "" {
 		return definition.Factory{}, rolePins{}, fmt.Errorf("%s: evidence package and mutation are required", dir)
 	}

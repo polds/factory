@@ -33,7 +33,7 @@ func RunOffline(ctx context.Context, outPath string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "dreaming-offline-")
+	dir, err := os.MkdirTemp("", "factory-offline-")
 	if err != nil {
 		return err
 	}
@@ -89,8 +89,11 @@ func failureCases(base World) []failureCase {
 	mutated := *base.Tree
 	mutated.Personas = append([]definition.NativePersona{}, base.Tree.Personas...)
 	for i := range mutated.Personas {
-		if mutated.Personas[i].Name == "nils-aaberg" {
-			mutated.Personas[i].ReportsTo = OutsideReport
+		if mutated.Personas[i].ReportsTo == "" {
+			mutated.Personas[i].ReportsTo = mutated.Personas[i].SourceReportsTo
+			if mutated.Personas[i].ReportsTo == "" {
+				mutated.Personas[i].ReportsTo = "outside"
+			}
 		}
 	}
 	frozen.Tree = &mutated
@@ -105,6 +108,7 @@ func failureCases(base World) []failureCase {
 		MaxTokens:     8000,
 		Models:        []harness.ModelRate{{Name: "high", InputCostPerToken: "0.00006", OutputCostPerToken: "0.00025"}},
 	}
+	tooWide.CallCapCents = 1
 	skipped := cloneWorld(base)
 	skipped.Allowlist = "skip"
 	noReexec := cloneWorld(base)
@@ -144,8 +148,14 @@ func failureCases(base World) []failureCase {
 	extra.Personas = append([]definition.NativePersona{}, base.Tree.Personas...)
 	extra.AllowAncestorShortcut = true
 	for i := range extra.Personas {
-		if extra.Personas[i].Name == "viktor-halas" {
-			extra.Personas[i].SpawnableBy = append(append([]string{}, extra.Personas[i].SpawnableBy...), "nils-aaberg")
+		if extra.Personas[i].Name == extra.Implementer {
+			root := ""
+			for _, persona := range extra.Personas {
+				if persona.ReportsTo == "" {
+					root = persona.Name
+				}
+			}
+			extra.Personas[i].SpawnableBy = append(append([]string{}, extra.Personas[i].SpawnableBy...), root)
 		}
 	}
 	fourth.Tree = &extra
@@ -210,7 +220,7 @@ func secureWorld(workflow string, tree definition.NativeTree, pin, dir string, b
 		SelectionCovers: true,
 		ReadTokenMinted: true,
 		ReadPerms:       map[string]string{"contents": "read", "metadata": "read", "issues": "read", "pull_requests": "read"},
-		ReadRepos:       []string{"dreaming"}, ReadRepoName: "dreaming", ReadTTL: 30 * time.Minute,
+		ReadRepos:       []string{"primary"}, ReadRepoName: "primary", ReadTTL: 30 * time.Minute,
 		PinExists: true, IssueOpen: true, IssueTitle: "DB-backed tenant isolation",
 		DefaultBranch: "main", PinIsAncestor: true,
 		RoleSource: dir, WantRoleSource: dir, CheckoutHead: pin, Pin: pin,
@@ -221,11 +231,12 @@ func secureWorld(workflow string, tree definition.NativeTree, pin, dir string, b
 		Price:       workedPrice(),
 		FallbackOK:  true,
 		ModelStatus: 200, ModelListed: true,
-		PublishRepo: DreamingRepo, WantPublishRepo: DreamingRepo, RefPrefix: RefPrefix,
-		SecretNames: []string{"M6_GITHUB_APP_PRIVATE_KEY"},
-		Purposes:    []string{"work", ""},
-		Allowlist:   "pass",
-		Confirm:     ConfirmValue, Mode: "preflight",
+		PublishRepo: fixtureRepo, WantPublishRepo: fixtureRepo, RefPrefix: RefPrefix,
+		CallCapCents: 1000000,
+		SecretNames:  []string{"M6_GITHUB_APP_PRIVATE_KEY"},
+		Purposes:     []string{"work", ""},
+		Allowlist:    "pass",
+		Confirm:      ConfirmValue, Mode: "preflight",
 		Reexec: true, SecretHits: 0,
 		LsRemoteOK: true, AuthFormOK: true, PullsStatus: 200,
 	}
@@ -276,7 +287,7 @@ func cloneWorld(in World) World {
 }
 
 func proveDepth1(base World) error {
-	origin, err := os.MkdirTemp("", "dreaming-origin-")
+	origin, err := os.MkdirTemp("", "factory-origin-")
 	if err != nil {
 		return err
 	}
@@ -284,10 +295,10 @@ func proveDepth1(base World) error {
 	if err := git(origin, "init", "-b", "main"); err != nil {
 		return err
 	}
-	if err := git(origin, "config", "user.email", "dreaming@example.com"); err != nil {
+	if err := git(origin, "config", "user.email", "factory@example.com"); err != nil {
 		return err
 	}
-	if err := git(origin, "config", "user.name", "dreaming"); err != nil {
+	if err := git(origin, "config", "user.name", "factory"); err != nil {
 		return err
 	}
 	var first string
@@ -309,7 +320,7 @@ func proveDepth1(base World) error {
 			}
 		}
 	}
-	shallow, err := os.MkdirTemp("", "dreaming-shallow-")
+	shallow, err := os.MkdirTemp("", "factory-shallow-")
 	if err != nil {
 		return err
 	}
@@ -343,7 +354,7 @@ func proveBearer(ctx context.Context, base World) error {
 		_, _ = io.WriteString(w, server.GitBearerRejected+"\n")
 	}))
 	defer srv.Close()
-	_, err := LsRemote(ctx, srv.URL+"/northstar-ai-labs/dreaming.git", "Authorization: Bearer not-a-basic-token", RefPrefix)
+	_, err := LsRemote(ctx, srv.URL+"/example/primary.git", "Authorization: Bearer not-a-basic-token", RefPrefix)
 	if err == nil {
 		return fmt.Errorf("bearer ls-remote succeeded")
 	}

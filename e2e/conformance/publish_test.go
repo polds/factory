@@ -16,9 +16,18 @@ import (
 	"testing"
 )
 
+const wrongPin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+func TestPublishErrorTruncates(t *testing.T) {
+	got := publishErrorBody(bytes.Repeat([]byte("x"), 1000))
+	if len(got) != 200 || strings.Trim(got, "x") != "" {
+		t.Fatalf("publish error embeds %d bytes", len(got))
+	}
+}
+
 func TestValidateRefusesTamperedBundle(t *testing.T) {
 	dir, head, parent := makeBundle(t, map[string]string{"oracle/tenant_test.go": "package oracle\n"})
-	t.Setenv("DREAMING_PIN", parent)
+	t.Setenv("ROLE_PIN", parent)
 	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "oracle")
 	t.Setenv("FACTORY_PIN_DIR", "")
 	writeBundleManifest(t, dir, head, parent)
@@ -39,11 +48,11 @@ func TestValidateRefusesTamperedBundle(t *testing.T) {
 
 func TestValidateRefusesWrongParent(t *testing.T) {
 	dir, head, _ := makeBundle(t, map[string]string{"oracle/tenant_test.go": "package oracle\n"})
-	t.Setenv("DREAMING_PIN", DreamingPin)
+	t.Setenv("ROLE_PIN", wrongPin)
 	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "oracle")
 	t.Setenv("FACTORY_PIN_DIR", "")
 	// The manifest claims the hard-coded pin. The commit's parent is not that pin.
-	writeBundleManifest(t, dir, head, DreamingPin)
+	writeBundleManifest(t, dir, head, wrongPin)
 	_, err := ValidateChainArtifact(dir)
 	if err == nil || !strings.Contains(err.Error(), "parent") {
 		t.Fatalf("wrong parent: %v", err)
@@ -52,7 +61,7 @@ func TestValidateRefusesWrongParent(t *testing.T) {
 
 func TestValidateRefusesOutOfScopePath(t *testing.T) {
 	dir, head, parent := makeBundle(t, map[string]string{"EVIL.md": "not reviewed\n"})
-	t.Setenv("DREAMING_PIN", parent)
+	t.Setenv("ROLE_PIN", parent)
 	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "oracle")
 	t.Setenv("FACTORY_PIN_DIR", "")
 	writeBundleManifest(t, dir, head, parent)
@@ -64,11 +73,11 @@ func TestValidateRefusesOutOfScopePath(t *testing.T) {
 
 func TestValidateAcceptsDerivedParent(t *testing.T) {
 	dir, head, parent := makeBundle(t, map[string]string{"oracle/tenant_test.go": "package oracle\n"})
-	t.Setenv("DREAMING_PIN", parent)
+	t.Setenv("ROLE_PIN", parent)
 	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "oracle")
 	t.Setenv("FACTORY_PIN_DIR", "")
 	// The manifest's parent field is a lie. The derived parent is the pin.
-	writeBundleManifest(t, dir, head, DreamingPin)
+	writeBundleManifest(t, dir, head, wrongPin)
 	if _, err := ValidateChainArtifact(dir); err != nil {
 		t.Fatal(err)
 	}

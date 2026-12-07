@@ -30,6 +30,9 @@ type ChainManifest struct {
 	SpendCents   int64  `json:"spendCents"`
 	CeilingCents int64  `json:"ceilingCents"`
 	EvidenceRun  bool   `json:"evidenceRun"`
+	Repo         string `json:"repo,omitempty"`
+	RefPrefix    string `json:"refPrefix,omitempty"`
+	Title        string `json:"title,omitempty"`
 }
 
 func writeChainArtifact(ctx context.Context, dir, work, head, pin, dsn, evidenceRun, invocationID string) error {
@@ -72,6 +75,9 @@ func writeChainArtifact(ctx context.Context, dir, work, head, pin, dsn, evidence
 		Package: pkg, MutationPath: mutation,
 		SpendCents: spentCents(ctx, dsn, invocationID), CeilingCents: ceiling,
 		EvidenceRun: evidenceErr == nil,
+		Repo:        strings.TrimSpace(os.Getenv("FACTORY_PUBLISH_DRAFT_REPO")),
+		RefPrefix:   strings.TrimSpace(os.Getenv("FACTORY_REF_PREFIX")),
+		Title:       strings.TrimSpace(os.Getenv("FACTORY_PUBLISH_TITLE")),
 	}
 	body, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -84,7 +90,7 @@ func writeChainArtifact(ctx context.Context, dir, work, head, pin, dsn, evidence
 // parent, and the changed paths. The parent has to be the pin from the
 // workflow or the code constant. The manifest's own parent field is not a
 // source for that check. The tip has to be the commit the driver recorded
-// as the one Oskar reviewed.
+// as the one the reviewer checked.
 func ValidateChainArtifact(dir string) (ChainManifest, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {
@@ -95,7 +101,7 @@ func ValidateChainArtifact(dir string) (ChainManifest, error) {
 		return ChainManifest{}, err
 	}
 	if !manifest.EvidenceRun {
-		return ChainManifest{}, errors.New("oskar evidence was not a test execution")
+		return ChainManifest{}, errors.New("reviewer evidence was not a test execution")
 	}
 	if manifest.CeilingCents < 1 {
 		return ChainManifest{}, errors.New("ceiling is missing")
@@ -143,7 +149,7 @@ func ValidateChainArtifact(dir string) (ChainManifest, error) {
 // paths that differ. Those values come from the commit objects, not from
 // the manifest.
 func deriveBundle(bundlePath string) (head, parent string, paths []string, err error) {
-	work, err := os.MkdirTemp("", "dreaming-unbundle-")
+	work, err := os.MkdirTemp("", "factory-unbundle-")
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -213,9 +219,50 @@ func pathAllowed(rel string) bool {
 // It does not start a seat or a harness. The git token is not placed in
 // the environment; a 0700 credential helper holds it.
 func PublishFromDir(ctx context.Context, dir string) error {
+	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil {
+		return publishOne(ctx, dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	n := 0
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		sub := filepath.Join(dir, entry.Name())
+		if _, err := os.Stat(filepath.Join(sub, "manifest.json")); err != nil {
+			continue
+		}
+		if err := publishOne(ctx, sub); err != nil {
+			return err
+		}
+		n++
+	}
+	if n == 0 {
+		return errors.New("chain artifact is missing")
+	}
+	return nil
+}
+
+func publishOne(ctx context.Context, dir string) error {
 	manifest, err := ValidateChainArtifact(dir)
 	if err != nil {
 		return err
+	}
+	if manifest.Repo != "" {
+		if err := os.Setenv("FACTORY_PUBLISH_DRAFT_REPO", manifest.Repo); err != nil {
+			return err
+		}
+	}
+	if manifest.RefPrefix != "" {
+		if err := os.Setenv("FACTORY_REF_PREFIX", manifest.RefPrefix); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(manifest.Title) == "" {
+		return errors.New("publish.title is required")
 	}
 	appID, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("M6_GITHUB_APP_ID")), 10, 64)
 	if err != nil || appID <= 0 {
@@ -242,7 +289,7 @@ func PublishFromDir(ctx context.Context, dir string) error {
 		return err
 	}
 	defer func() { _ = os.Remove(helper) }()
-	pinDir, err := os.MkdirTemp("", "dreaming-pin-")
+	pinDir, err := os.MkdirTemp("", "factory-pin-")
 	if err != nil {
 		return err
 	}
@@ -330,7 +377,7 @@ func writeCredentialHelper(token string) (string, error) {
 }
 
 func pushDraft(ctx context.Context, dir string, manifest ChainManifest, token, helperPath string) error {
-	work, err := os.MkdirTemp("", "dreaming-publish-")
+	work, err := os.MkdirTemp("", "factory-publish-")
 	if err != nil {
 		return err
 	}
@@ -373,7 +420,7 @@ func pushDraft(ctx context.Context, dir string, manifest ChainManifest, token, h
 		return err
 	}
 	payload, _ := json.Marshal(map[string]any{
-		"title": "Factory: DB-backed tenant-isolation tests (#454)",
+		"title": manifest.Title,
 		"head":  prefix + "artifact",
 		"base":  "main",
 		"draft": true,
@@ -392,9 +439,17 @@ func pushDraft(ctx context.Context, dir string, manifest ChainManifest, token, h
 	defer func() { _ = res.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode != http.StatusCreated && res.StatusCode != http.StatusOK {
-		return fmt.Errorf("pull HTTP %d %s", res.StatusCode, strings.TrimSpace(string(raw)))
+		return fmt.Errorf("pull HTTP %d %s", res.StatusCode, publishErrorBody(raw))
 	}
 	return requireDraftCreate(raw, manifest.Head)
+}
+
+func publishErrorBody(raw []byte) string {
+	msg := strings.TrimSpace(string(raw))
+	if len(msg) > 200 {
+		msg = msg[:200]
+	}
+	return msg
 }
 
 // requireDraftCreate fails a create response that is not a draft or whose

@@ -2,11 +2,16 @@ package conformance
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/polds/factory/internal/definition"
 )
 
 func TestRequestCeilingAboveDefinitionFailsBeforeQueue(t *testing.T) {
@@ -15,7 +20,7 @@ func TestRequestCeilingAboveDefinitionFailsBeforeQueue(t *testing.T) {
 	noteQueueMint = func() { called = true }
 	t.Cleanup(func() { noteQueueMint = prev })
 
-	_, err := openViktor(context.Background(), ChainInput{DefinitionCeiling: 100, Ceiling: 101})
+	_, err := openWriter(context.Background(), ChainInput{DefinitionCeiling: 100, Ceiling: 101})
 	if err == nil || !strings.Contains(err.Error(), "exceeds definition budget.ceilingCents") {
 		t.Fatalf("over-cap request: %v", err)
 	}
@@ -23,7 +28,7 @@ func TestRequestCeilingAboveDefinitionFailsBeforeQueue(t *testing.T) {
 		t.Fatal("queue or mint seam ran")
 	}
 
-	_, err = openViktor(context.Background(), ChainInput{DefinitionCeiling: 100, Ceiling: 0})
+	_, err = openWriter(context.Background(), ChainInput{DefinitionCeiling: 100, Ceiling: 0})
 	if err == nil || !strings.Contains(err.Error(), "request ceilingCents is required") {
 		t.Fatalf("missing request ceiling: %v", err)
 	}
@@ -31,7 +36,7 @@ func TestRequestCeilingAboveDefinitionFailsBeforeQueue(t *testing.T) {
 		t.Fatal("queue or mint seam ran")
 	}
 
-	_, err = openViktor(context.Background(), ChainInput{DefinitionCeiling: 0, Ceiling: 100})
+	_, err = openWriter(context.Background(), ChainInput{DefinitionCeiling: 0, Ceiling: 100})
 	if err == nil || !strings.Contains(err.Error(), "definition budget.ceilingCents is required") {
 		t.Fatalf("missing definition ceiling: %v", err)
 	}
@@ -127,36 +132,99 @@ func TestPublisherHasNoMergeReadyLabelReview(t *testing.T) {
 	}
 }
 
-func TestReadDefsRefusesMissingCeiling(t *testing.T) {
-	root := moduleRootOr(t)
-	primary := t.TempDir()
-	second := t.TempDir()
-	if err := copyDir(filepath.Join(root, "examples", "dreaming-definition"), primary); err != nil {
-		t.Fatal(err)
+func TestBindLiveCeilingsAboveDefinition(t *testing.T) {
+	t.Setenv("PRIMARY_CEILING_CENTS", "100")
+	t.Setenv("FACTORY_REQUEST_CEILING_CENTS", "101")
+	called := false
+	prev := noteQueueMint
+	noteQueueMint = func() { called = true }
+	t.Cleanup(func() { noteQueueMint = prev })
+	_, err := bindLiveCeilings(100, "FACTORY_REQUEST_CEILING_CENTS", "PRIMARY_CEILING_CENTS")
+	if err == nil || !strings.Contains(err.Error(), "exceeds definition budget.ceilingCents") {
+		t.Fatalf("live request above definition: %v", err)
 	}
-	if err := copyDir(filepath.Join(root, "examples", "widget-factory"), second); err != nil {
-		t.Fatal(err)
+	if called {
+		t.Fatal("queue or mint seam ran")
 	}
-	raw, err := os.ReadFile(filepath.Join(primary, "factory.yaml"))
-	if err != nil {
-		t.Fatal(err)
+}
+
+func TestTwoDefinitionsKeepTheirOwnRoster(t *testing.T) {
+	left := definition.NativeTree{
+		Implementer: "writer", Reviewer: "checker",
+		Personas: []definition.NativePersona{
+			{Name: "lead"},
+			{Name: "writer", ReportsTo: "lead"},
+			{Name: "checker", ReportsTo: "lead"},
+		},
 	}
-	next := strings.Replace(string(raw), "budget:\n  ceilingCents: 2500\n", "", 1)
-	if next == string(raw) {
-		t.Fatal("budget block missing from the fixture")
+	right := definition.NativeTree{
+		Implementer: "maker", Reviewer: "auditor",
+		Personas: []definition.NativePersona{
+			{Name: "root"},
+			{Name: "lead", ReportsTo: "root"},
+			{Name: "maker", ReportsTo: "lead"},
+			{Name: "auditor", ReportsTo: "root"},
+		},
 	}
-	if err := os.WriteFile(filepath.Join(primary, "factory.yaml"), []byte(next), 0o644); err != nil {
-		t.Fatal(err)
+	leftChain, err := seatsBelow(left, left.Implementer, "lead")
+	if err != nil || len(leftChain) != 1 || leftChain[0] != "writer" {
+		t.Fatalf("left %+v %v", leftChain, err)
 	}
-	err = ReadDefs(primary, second)
-	if err == nil || !strings.Contains(err.Error(), "budget.ceilingCents is required") {
-		t.Fatalf("omitted ceiling: %v", err)
+	rightChain, err := seatsBelow(right, right.Implementer, "root")
+	if err != nil || len(rightChain) != 2 || rightChain[0] != "lead" || rightChain[1] != "maker" {
+		t.Fatalf("right %+v %v", rightChain, err)
+	}
+	model, err := factoryModel(definition.Factory{Inference: &definition.Inference{Rates: &definition.InferenceRates{Models: []definition.ModelRate{{Name: "model-a"}}}}})
+	if err != nil || model != "model-a" {
+		t.Fatal(model, err)
+	}
+	title, err := factoryTitle(definition.Factory{Publish: &definition.Publish{Title: "alpha draft"}})
+	if err != nil || title != "alpha draft" {
+		t.Fatal(title, err)
+	}
+	if _, err := factoryModel(definition.Factory{}); err == nil {
+		t.Fatal("missing model was accepted")
+	}
+}
+
+func TestLivePlanMissingModel(t *testing.T) {
+	_, err := factoryModel(definition.Factory{})
+	if err == nil || !strings.Contains(err.Error(), "model is required") {
+		t.Fatalf("missing model: %v", err)
+	}
+	called := false
+	prev := noteQueueMint
+	noteQueueMint = func() { called = true }
+	t.Cleanup(func() { noteQueueMint = prev })
+	_, err = openWriter(context.Background(), ChainInput{
+		DefinitionCeiling: 100, Ceiling: 100,
+		Model: "", Title: "t", Goal: "FACTORY_EVIDENCE_MUTATION",
+	})
+	if err == nil || (!strings.Contains(err.Error(), "model is required") && !strings.Contains(err.Error(), "native.implementer is required")) {
+		t.Fatalf("missing plan: %v", err)
+	}
+	if called {
+		t.Fatal("queue or mint seam ran")
+	}
+}
+
+func TestLiveIsolationViolationFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"id":"visible"}`)
+	}))
+	t.Cleanup(srv.Close)
+	if err := empty404(context.Background(), srv.URL, "fk_scoped", "run-other"); err == nil {
+		t.Fatal("non-empty cross-factory read was a pass")
+	}
+	if err := proveLiveIsolation(context.Background(), srv.URL, nil, ChainResult{}, ChainResult{}, 1, 1); err == nil {
+		t.Fatal("missing runs passed isolation")
 	}
 }
 
 func TestValidateRefusesMissingCeiling(t *testing.T) {
 	dir, head, parent := makeBundle(t, map[string]string{"oracle/tenant_test.go": "package oracle\n"})
-	t.Setenv("DREAMING_PIN", parent)
+	t.Setenv("ROLE_PIN", parent)
 	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "oracle")
 	t.Setenv("FACTORY_PIN_DIR", "")
 	writeBundleManifest(t, dir, head, parent)
