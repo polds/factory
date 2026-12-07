@@ -259,7 +259,8 @@ func (g draftGit) pushCreate(sha, ref string) error {
 	// Empty expect: the remote ref must be absent. A fast-forward of an
 	// existing ref is rejected, including one created after ls-remote.
 	lease := "--force-with-lease=refs/heads/" + ref + ":"
-	_, stderr, code, err := g.exec("push", lease, g.remote, spec)
+	// Porcelain "=" is an existing ref, including one that already has this SHA.
+	stdout, stderr, code, err := g.exec("push", "--porcelain", lease, g.remote, spec)
 	if err != nil {
 		return err
 	}
@@ -270,7 +271,31 @@ func (g draftGit) pushCreate(sha, ref string) error {
 		}
 		return fmt.Errorf("git push: %s", text)
 	}
+	if !porcelainCreated(stdout) {
+		return errors.New("git push: ref exists")
+	}
 	return nil
+}
+
+func porcelainCreated(stdout string) bool {
+	created := false
+	for _, line := range strings.Split(stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line == "Done" {
+			continue
+		}
+		flag, _, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		switch flag {
+		case "*":
+			created = true
+		default:
+			return false
+		}
+	}
+	return created
 }
 
 func pushRefOK(ref string) bool {

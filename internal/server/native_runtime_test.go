@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/polds/factory/internal/api"
 	"github.com/polds/factory/internal/client"
 	"github.com/polds/factory/internal/coordination"
 	"github.com/polds/factory/internal/definition"
@@ -184,4 +185,89 @@ func clientProofRequest() client.NativeTreeRequest {
 		})
 	}
 	return req
+}
+
+func TestRoleFilesOpenRejectsZeroRates(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Skip("FACTORY_TEST_DATABASE_URL unset")
+	}
+	env := boot(t, bootOpts{definition: func(t *testing.T) string {
+		return writeBundleDefinition(t, "")
+	}})
+	ctx := context.Background()
+	fac, agentID, _, _ := nativeLeaseFixture(t, env, "pipe", "zero-rates-agent", store.StagePlanning)
+	rootDir, _, pins := loadBundle(t)
+	commitRoleSource(t, rootDir)
+	tree := loadBundleTree(t, rootDir, pins)
+	tree.SourceCommit = strings.TrimSpace(gitServer(t, rootDir, "rev-parse", "HEAD"))
+	env.srv.PutRoleCache(fac.ID, tree.SourceCommit, rootDir)
+	t.Setenv("FACTORY_ROLE_SOURCE", rootDir)
+	cases := []struct {
+		name  string
+		rates *definition.InferenceRates
+	}{
+		{name: "lone", rates: zeroRateDoc("m", "0", "0")},
+		{name: "sibling", rates: &definition.InferenceRates{
+			PromptByteCap: 400000, MaxTokens: 8192,
+			Models: []definition.ModelRate{
+				{Name: "m", InputCostPerToken: "0", OutputCostPerToken: "0"},
+				{Name: "f", InputCostPerToken: "0.000003", OutputCostPerToken: "0.000015"},
+			},
+		}},
+		{name: "decimal", rates: zeroRateDoc("m", "0.0", "0.000")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := nativeInvocation(t, env, fac.ID, "", "zero-rates-"+tc.name)
+			beforeTasks := countQuery(t, env, `SELECT count(*) FROM native_tasks WHERE invocation_id = $1`, id)
+			beforeLease := countQuery(t, env, `SELECT count(*) FROM budget_reservations WHERE invocation_id = $1`, id)
+			setSnapshotRates(env, tc.rates)
+			_, err := env.srv.OpenNativeTree(ctx, "pipe", id, apiTree(tree, agentID, ""))
+			if err == nil || !strings.Contains(err.Error(), "inference rates") {
+				t.Fatalf("open err %v", err)
+			}
+			if countQuery(t, env, `SELECT count(*) FROM native_tasks WHERE invocation_id = $1`, id) != beforeTasks {
+				t.Fatal("open queued a task")
+			}
+			if countQuery(t, env, `SELECT count(*) FROM budget_reservations WHERE invocation_id = $1`, id) != beforeLease {
+				t.Fatal("open wrote a lease")
+			}
+			if countQuery(t, env, `SELECT count(*) FROM native_policies WHERE invocation_id = $1`, id) != 0 {
+				t.Fatal("open wrote a policy")
+			}
+		})
+	}
+	t.Run("legacy leaves rates empty", func(t *testing.T) {
+		id := nativeInvocation(t, env, fac.ID, "", "zero-rates-legacy")
+		setSnapshotRates(env, zeroRateDoc("m", "0", "0"))
+		if err := env.srv.freezeOpen(ctx, fac.ID, id, definition.NativeTree{}, api.NativeTreeRequest{CeilingCents: 2500}); err != nil {
+			t.Fatal(err)
+		}
+		frozen, err := env.srv.store.FrozenRun(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(frozen.RatesJSON) != 0 && string(frozen.RatesJSON) != "null" {
+			t.Fatalf("froze %s", frozen.RatesJSON)
+		}
+		if countQuery(t, env, `SELECT count(*) FROM native_tasks WHERE invocation_id = $1`, id) != 0 {
+			t.Fatal("legacy open queued a task")
+		}
+	})
+}
+
+func zeroRateDoc(name, in, out string) *definition.InferenceRates {
+	return &definition.InferenceRates{
+		PromptByteCap: 400000,
+		MaxTokens:     8192,
+		Models:        []definition.ModelRate{{Name: name, InputCostPerToken: in, OutputCostPerToken: out}},
+	}
+}
+
+func setSnapshotRates(env *env, rates *definition.InferenceRates) {
+	snap := env.srv.snapshot()
+	if snap.tree.Factory.Inference == nil {
+		snap.tree.Factory.Inference = &definition.Inference{}
+	}
+	snap.tree.Factory.Inference.Rates = rates
 }

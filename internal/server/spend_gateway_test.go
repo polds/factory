@@ -146,6 +146,16 @@ func TestOpenSpendRatesFailBeforeRun(t *testing.T) {
 		{name: "W over cap", status: http.StatusOK, body: valid},
 		{name: "duplicate primary keeps pricier deployment", status: http.StatusOK, body: duplicatePrimary},
 		{name: "unpriced sibling deployment", status: http.StatusOK, body: unpricedSibling},
+		{name: "all-zero deployment", status: http.StatusOK, body: `{
+		  "data": [{
+		    "model_name": "metered-primary",
+		    "litellm_params": {"fallbacks": ["metered-fallback"]},
+		    "model_info": {"input_cost_per_token": 0, "output_cost_per_token": 0}
+		  }, {
+		    "model_name": "metered-fallback",
+		    "model_info": {"input_cost_per_token": 0.000003, "output_cost_per_token": 0.000015}
+		  }]
+		}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

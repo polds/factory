@@ -63,6 +63,9 @@ func ParseSpendPrice(raw string) (SpendPrice, error) {
 	if err := json.Unmarshal([]byte(raw), &price); err != nil {
 		return SpendPrice{}, errors.New("spend price is not json")
 	}
+	if err := price.rejectUnpriced(); err != nil {
+		return SpendPrice{}, err
+	}
 	return price, nil
 }
 
@@ -76,6 +79,10 @@ func (p SpendPrice) WorstCaseCents() (int64, bool) {
 	}
 	var maxIn, maxOut *big.Rat
 	for _, model := range p.Models {
+		// A 0/0 model is not free. A priced sibling must not set W.
+		if bothRatesZero(model) {
+			return 0, false
+		}
 		in, ok := decimalRate(model.InputCostPerToken)
 		if !ok {
 			return 0, false
@@ -121,6 +128,32 @@ func (p SpendPrice) WorstCaseCents() (int64, bool) {
 		return 0, false
 	}
 	return w, true
+}
+
+// bothRatesZero is true for "0", "0.0", and "0.000" on both sides.
+// A missing or negative rate is not this case.
+func bothRatesZero(model ModelRate) bool {
+	in, inOK := decimalRate(model.InputCostPerToken)
+	out, outOK := decimalRate(model.OutputCostPerToken)
+	return inOK && outOK && in.Sign() == 0 && out.Sign() == 0
+}
+
+func (p SpendPrice) rejectUnpriced() error {
+	for _, model := range p.Models {
+		if bothRatesZero(model) {
+			return errors.New("spend price model has zero input and output rates")
+		}
+		if _, ok := decimalRate(model.InputCostPerToken); !ok {
+			return errors.New("spend price rate")
+		}
+		if _, ok := decimalRate(model.OutputCostPerToken); !ok {
+			return errors.New("spend price rate")
+		}
+	}
+	if _, ok := p.WorstCaseCents(); !ok {
+		return errors.New("spend price is not priced")
+	}
+	return nil
 }
 
 func decimalRate(raw string) (*big.Rat, bool) {

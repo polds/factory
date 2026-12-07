@@ -49,18 +49,41 @@ func TestPushCreateRejectsLeaseInjection(t *testing.T) {
 	g, cleanup, remote, base, next := pushCreateFixture(t)
 	defer cleanup()
 	const ref = "factory/draft-deadbee1"
-	gitServer(t, g.dir, "push", remote, base+":refs/heads/"+ref)
-	if err := g.pushCreate(next, ref+":"+base); err == nil {
-		t.Fatal("ref with an expect value was accepted")
+	cases := []struct {
+		name string
+		sha  string
+		ref  string
+	}{
+		{name: "colon", sha: next, ref: ref + ":" + base},
+		{name: "plus", sha: next, ref: "+" + ref},
+		{name: "dash", sha: next, ref: "-" + ref},
+		{name: "space", sha: next, ref: "factory/draft-dead bee1"},
+		{name: "newline", sha: next, ref: ref + "\n"},
+		{name: "sha", sha: "not-a-sha", ref: ref},
 	}
-	if err := g.pushCreate(next, "+"+ref); err == nil {
-		t.Fatal("force refspec was accepted")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := g.pushCreate(tc.sha, tc.ref)
+			if err == nil || err.Error() != "git push ref" {
+				t.Fatalf("err %v", err)
+			}
+		})
 	}
-	if err := g.pushCreate("not-a-sha", ref); err == nil {
-		t.Fatal("non-sha was accepted")
+	if got := strings.TrimSpace(gitServer(t, remote, "for-each-ref", "--format=%(refname)", "refs/heads")); got != "refs/heads/main" {
+		t.Fatalf("refs %s", got)
 	}
-	if got := remoteHead(t, remote, ref); got != base {
-		t.Fatalf("ref moved from %s to %s", base, got)
+}
+
+func TestPushCreateRejectsSameSHA(t *testing.T) {
+	g, cleanup, remote, _, next := pushCreateFixture(t)
+	defer cleanup()
+	const ref = "factory/draft-samesha1"
+	gitServer(t, g.dir, "push", remote, next+":refs/heads/"+ref)
+	if err := g.pushCreate(next, ref); err == nil {
+		t.Fatal("push of the existing sha succeeded")
+	}
+	if got := remoteHead(t, remote, ref); got != next {
+		t.Fatalf("ref %s want %s", got, next)
 	}
 }
 
