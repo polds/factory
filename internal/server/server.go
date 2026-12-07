@@ -233,9 +233,6 @@ type Server struct {
 	// disposableDropFor shortens DROP DATABASE when a test holds a session.
 	// Zero uses the production timeout.
 	disposableDropFor time.Duration
-	// evidenceBundleForTest selects the evidence path without a role_files row.
-	// Production leaves it false.
-	evidenceBundleForTest bool
 	// bootstrapFactoryID received FACTORY_BOOTSTRAP_SECRET grants.
 	// A later factory does not.
 	bootstrapFactoryID string

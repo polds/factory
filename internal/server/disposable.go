@@ -27,15 +27,21 @@ const (
 
 var plainIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// evidenceBundleForTest, when non-nil, selects the harness evidence path
+// and supplies the package and mutation. Production leaves it nil.
+// The process environment is not a source for either value.
+var evidenceBundleForTest func() (pkg, mut string)
+
 // attachEvidence gives a role_files evidence run its task DSN.
-// The package and the mutation path come from the server environment.
+// The package and the mutation path come from the frozen run.
 // The prompt is not a command. The admin URL is not copied into env.
 func (s *Server) attachEvidence(ctx context.Context, run store.Run, env map[string]string) error {
 	if !s.evidenceRequested(env) {
 		return nil
 	}
-	if s.evidenceBundleForTest {
-		return s.attachHarnessEvidence(ctx, run, env, strings.TrimSpace(os.Getenv("FACTORY_EVIDENCE_PACKAGE")), strings.TrimSpace(os.Getenv("FACTORY_EVIDENCE_MUTATION")))
+	if evidenceBundleForTest != nil {
+		pkg, mut := evidenceBundleForTest()
+		return s.attachHarnessEvidence(ctx, run, env, pkg, mut)
 	}
 	seat, err := s.classifySeat(ctx, run)
 	if err != nil {
@@ -144,7 +150,7 @@ func (s *Server) attachHarnessEvidence(ctx context.Context, run store.Run, env m
 }
 
 func (s *Server) evidenceRequested(env map[string]string) bool {
-	if s.evidenceBundleForTest {
+	if evidenceBundleForTest != nil {
 		return true
 	}
 	return env[harness.EnvBundleMode] == definition.BundleModeRoleFiles

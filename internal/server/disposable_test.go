@@ -24,6 +24,34 @@ import (
 	"github.com/polds/factory/internal/store"
 )
 
+func TestEvidenceBundleIgnoresProcessEnv(t *testing.T) {
+	s, _, adminURL := openDisposableServer(t)
+	ctx := context.Background()
+	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "./from-process")
+	t.Setenv("FACTORY_EVIDENCE_MUTATION", "from-process/stolen.go")
+
+	env, err := s.taskEnv(ctx, store.Run{ID: "run_env_ignored", Prompt: "go test ./stolen"}, boundAgent{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env[harness.EnvEvidencePackage] != "" || env[harness.EnvEvidenceMutation] != "" || env[harness.EnvTestDSN] != "" {
+		t.Fatal("process env selected the evidence bundle")
+	}
+
+	useEvidenceBundleForTest(t, "./oracle", "oracle/oracle.go")
+	got, err := s.taskEnv(ctx, store.Run{ID: "run_env_hook", Prompt: "go test ./stolen"}, boundAgent{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[harness.EnvEvidencePackage] != "./oracle" || got[harness.EnvEvidenceMutation] != "oracle/oracle.go" || got[harness.EnvTestDSN] == "" {
+		t.Fatal("hook did not exercise the evidence bundle")
+	}
+	if strings.Contains(got[harness.EnvEvidencePackage], "from-process") || strings.Contains(got[harness.EnvEvidenceMutation], "from-process") || strings.Contains(got[harness.EnvEvidencePackage], "stolen") {
+		t.Fatal("process env overrode the evidence hook")
+	}
+	assertNoAdmin(t, joinEnv(got), adminURL)
+}
+
 func TestDropAllowedRefusesHostileAndAdmin(t *testing.T) {
 	good := "factory_ev_" + strings.Repeat("a", 32)
 	if !dropAllowed(good, good, "factory", "postgres") {
@@ -43,9 +71,7 @@ func TestDropAllowedRefusesHostileAndAdmin(t *testing.T) {
 func TestDisposableIsolation(t *testing.T) {
 	s, raw, adminURL := openDisposableServer(t)
 	ctx := context.Background()
-	s.evidenceBundleForTest = true
-	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "./oracle")
-	t.Setenv("FACTORY_EVIDENCE_MUTATION", "oracle/oracle.go")
+	useEvidenceBundleForTest(t, "./oracle", "oracle/oracle.go")
 	first, err := s.taskEnv(ctx, store.Run{ID: "run_iso_a", Prompt: "go test ./stolen"}, boundAgent{})
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +129,7 @@ func TestDisposableIsolation(t *testing.T) {
 func TestDisposableRetrySweepAndHostileName(t *testing.T) {
 	s, raw, _ := openDisposableServer(t)
 	ctx := context.Background()
-	s.evidenceBundleForTest = true
+	useEvidenceBundleForTest(t, "./oracle", "")
 	s.cfg.TokenRetrySleep = func(context.Context, time.Duration) error { return nil }
 	var attempts int
 	s.evidenceAttempt = func() error {
@@ -113,7 +139,6 @@ func TestDisposableRetrySweepAndHostileName(t *testing.T) {
 		}
 		return nil
 	}
-	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "./oracle")
 	env, err := s.taskEnvRetry(ctx, store.Run{ID: "run_retry", Prompt: "go test ./stolen"}, boundAgent{})
 	if err != nil || attempts != 2 {
 		t.Fatalf("attempts %d err %v", attempts, err)
@@ -230,8 +255,7 @@ func TestDisposablePrivilegeIsNotGreen(t *testing.T) {
 	}
 	limited := swapUser(t, adminURL, role, pw)
 	t.Setenv("FACTORY_DISPOSABLE_ADMIN_URL", limited)
-	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "./oracle")
-	s.evidenceBundleForTest = true
+	useEvidenceBundleForTest(t, "./oracle", "")
 	var before int
 	if err := raw.QueryRow(ctx, `SELECT count(*) FROM pg_roles WHERE rolname LIKE 'factory_ev_%'`).Scan(&before); err != nil {
 		t.Fatal(err)
@@ -253,9 +277,8 @@ func TestDisposablePrivilegeIsNotGreen(t *testing.T) {
 func TestDisposableDropUnblocksSameDatabase(t *testing.T) {
 	s, raw, adminURL := openDisposableServer(t)
 	ctx := context.Background()
-	s.evidenceBundleForTest = true
+	useEvidenceBundleForTest(t, "./oracle", "")
 	s.disposableDropFor = 500 * time.Millisecond
-	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "./oracle")
 	env, err := s.taskEnv(ctx, store.Run{ID: "run_block", Prompt: "hold"}, boundAgent{})
 	if err != nil {
 		t.Fatal(err)
@@ -287,6 +310,13 @@ func TestDisposableDropUnblocksSameDatabase(t *testing.T) {
 		t.Fatal("drop terminated another database")
 	}
 	_ = raw
+}
+
+func useEvidenceBundleForTest(t *testing.T, pkg, mut string) {
+	t.Helper()
+	prev := evidenceBundleForTest
+	evidenceBundleForTest = func() (string, string) { return pkg, mut }
+	t.Cleanup(func() { evidenceBundleForTest = prev })
 }
 
 func openDisposableServer(t *testing.T) (*Server, *pgx.Conn, string) {

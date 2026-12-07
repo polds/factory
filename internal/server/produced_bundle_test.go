@@ -28,6 +28,8 @@ func TestProducedHeadReviewerPipeline(t *testing.T) {
 	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
 		t.Skip("FACTORY_TEST_DATABASE_URL unset")
 	}
+	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "./from-process")
+	t.Setenv("FACTORY_EVIDENCE_MUTATION", "from-process/stolen.go")
 	env := boot(t, bootOpts{definition: func(t *testing.T) string {
 		return writeBundleDefinition(t, "")
 	}})
