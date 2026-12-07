@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/polds/factory/internal/definition"
+	"github.com/polds/factory/internal/store"
 )
 
 func TestRequestCeilingAboveDefinitionFailsBeforeQueue(t *testing.T) {
@@ -174,7 +175,10 @@ func TestTwoDefinitionsKeepTheirOwnRoster(t *testing.T) {
 	if err != nil || len(rightChain) != 2 || rightChain[0] != "lead" || rightChain[1] != "maker" {
 		t.Fatalf("right %+v %v", rightChain, err)
 	}
-	model, err := factoryModel(definition.Factory{Inference: &definition.Inference{Rates: &definition.InferenceRates{Models: []definition.ModelRate{{Name: "model-a"}}}}})
+	model, err := factoryModel(definition.Factory{
+		AgentDefaults: definition.AgentDefaults{Model: "model-a"},
+		Inference:     &definition.Inference{Rates: &definition.InferenceRates{Models: []definition.ModelRate{{Name: "first/in-rates"}, {Name: "model-a"}}}},
+	})
 	if err != nil || model != "model-a" {
 		t.Fatal(model, err)
 	}
@@ -188,23 +192,57 @@ func TestTwoDefinitionsKeepTheirOwnRoster(t *testing.T) {
 }
 
 func TestLivePlanMissingModel(t *testing.T) {
-	_, err := factoryModel(definition.Factory{})
-	if err == nil || !strings.Contains(err.Error(), "model is required") {
-		t.Fatalf("missing model: %v", err)
+	roster := definition.NativeTree{
+		Implementer: "writer", Reviewer: "checker",
+		Personas: []definition.NativePersona{
+			{Name: "lead"},
+			{Name: "writer", ReportsTo: "lead"},
+			{Name: "checker", ReportsTo: "lead"},
+		},
 	}
 	called := false
 	prev := noteQueueMint
 	noteQueueMint = func() { called = true }
 	t.Cleanup(func() { noteQueueMint = prev })
-	_, err = openWriter(context.Background(), ChainInput{
-		DefinitionCeiling: 100, Ceiling: 100,
+	_, err := openWriter(context.Background(), ChainInput{
+		DefinitionCeiling: 100, Ceiling: 100, Tree: roster,
 		Model: "", Title: "t", Goal: "FACTORY_EVIDENCE_MUTATION",
 	})
-	if err == nil || (!strings.Contains(err.Error(), "model is required") && !strings.Contains(err.Error(), "native.implementer is required")) {
-		t.Fatalf("missing plan: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "agentDefaults.model is required") {
+		t.Fatalf("missing model: %v", err)
 	}
 	if called {
 		t.Fatal("queue or mint seam ran")
+	}
+}
+
+func TestModelAbsentFromRates(t *testing.T) {
+	called := false
+	prev := noteQueueMint
+	noteQueueMint = func() { called = true }
+	t.Cleanup(func() { noteQueueMint = prev })
+	_, err := factoryModel(definition.Factory{
+		AgentDefaults: definition.AgentDefaults{Model: "declared/model"},
+		Inference:     &definition.Inference{Rates: &definition.InferenceRates{Models: []definition.ModelRate{{Name: "first/in-rates"}}}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "not in inference.rates") {
+		t.Fatalf("unpriced model: %v", err)
+	}
+	if called {
+		t.Fatal("queue or mint seam ran")
+	}
+}
+
+func TestDeclaredModelIgnoresRatesOrder(t *testing.T) {
+	model, err := factoryModel(definition.Factory{
+		AgentDefaults: definition.AgentDefaults{Model: "declared/model"},
+		Inference: &definition.Inference{Rates: &definition.InferenceRates{Models: []definition.ModelRate{
+			{Name: "first/in-rates"},
+			{Name: "declared/model"},
+		}}},
+	})
+	if err != nil || model != "declared/model" {
+		t.Fatalf("model %q %v", model, err)
 	}
 }
 
@@ -219,6 +257,34 @@ func TestLiveIsolationViolationFails(t *testing.T) {
 	}
 	if err := proveLiveIsolation(context.Background(), srv.URL, nil, ChainResult{}, ChainResult{}, 1, 1); err == nil {
 		t.Fatal("missing runs passed isolation")
+	}
+	err := isolationBudgets(
+		store.FactoryBudget{},
+		store.FactoryBudget{ReservedCents: 1, SpentCents: 1},
+		store.FactoryBudget{},
+		store.FactoryBudget{ReservedCents: 1},
+		100,
+	)
+	if err == nil || !strings.Contains(err.Error(), "charge changed the other factory budget") {
+		t.Fatalf("budget change: %v", err)
+	}
+}
+
+func TestBindLiveCeilingsRejectsBadRequest(t *testing.T) {
+	t.Setenv("PRIMARY_CEILING_CENTS", "100")
+	for _, raw := range []string{"", "0", "nope"} {
+		t.Setenv("FACTORY_REQUEST_CEILING_CENTS", raw)
+		called := false
+		prev := noteQueueMint
+		noteQueueMint = func() { called = true }
+		t.Cleanup(func() { noteQueueMint = prev })
+		_, err := bindLiveCeilings(100, "FACTORY_REQUEST_CEILING_CENTS", "PRIMARY_CEILING_CENTS")
+		if err == nil || !strings.Contains(err.Error(), "FACTORY_REQUEST_CEILING_CENTS is required") {
+			t.Fatalf("%q: %v", raw, err)
+		}
+		if called {
+			t.Fatal("queue or mint seam ran")
+		}
 	}
 }
 

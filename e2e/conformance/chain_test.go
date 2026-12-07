@@ -281,7 +281,7 @@ inference:
         input_cost_per_token: "0.000003"
         output_cost_per_token: "0.000015"
 agentDefaults:
-  model: auto
+  model: "nous/claude-sonnet-5.5"
   runner: local
   pool: standard
 pipeline:
@@ -733,7 +733,8 @@ func secondDispatch(t *testing.T, ctx context.Context, role, pin string, git *ch
 			Roster: definition.RosterSource{Path: "org/roster.yaml"},
 			Seats:  definition.SeatFiles{PathTemplate: "org/agents/{slug}/{file}", Files: []string{"AGENTS.md", "HEARTBEAT.md", "SOUL.md", "TOOLS.md"}},
 		},
-		Inference: &definition.Inference{Rates: &definition.InferenceRates{Models: []definition.ModelRate{{Name: ModelID}}}},
+		AgentDefaults: definition.AgentDefaults{Model: ModelID},
+		Inference:     &definition.Inference{Rates: &definition.InferenceRates{Models: []definition.ModelRate{{Name: ModelID}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1021,7 +1022,7 @@ func TestGatherPassesAndRunsChain(t *testing.T) {
 	for _, pair := range [][2]string{
 		{"seats: [lead, manager, worker, checker]", "seats: [lead, worker, checker]"},
 		{`title: "Factory draft"`, `title: "Widget draft"`},
-		{`name: "nous/claude-sonnet-5.5"`, `name: "fallback"`},
+		{"  model: \"nous/claude-sonnet-5.5\"", "  model: fallback"},
 	} {
 		if !strings.Contains(secondNext, pair[0]) {
 			t.Fatalf("second definition missing %q", pair[0])

@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -78,7 +79,7 @@ func requireLivePlan(in ChainInput) error {
 		return err
 	}
 	if strings.TrimSpace(in.Model) == "" {
-		return fmt.Errorf("model is required")
+		return fmt.Errorf("agentDefaults.model is required")
 	}
 	if strings.TrimSpace(in.Title) == "" {
 		return fmt.Errorf("publish.title is required")
@@ -94,15 +95,49 @@ func mustRoot(tree definition.NativeTree) string {
 	return root
 }
 
+// factoryModel is the model the definition declares. agentDefaults.model wins.
+// agentDefaults.harness.model is the declaration when model is empty; the two
+// are mutually exclusive. The name must be priced in inference.rates.models.
+// The first rates entry is not a model.
 func factoryModel(factory definition.Factory) (string, error) {
-	if factory.Inference == nil || factory.Inference.Rates == nil || len(factory.Inference.Rates.Models) == 0 {
-		return "", fmt.Errorf("model is required")
+	declared := strings.TrimSpace(factory.AgentDefaults.Model)
+	harnessModel := ""
+	if factory.AgentDefaults.Harness != nil {
+		harnessModel = strings.TrimSpace(factory.AgentDefaults.Harness.Model)
 	}
-	name := strings.TrimSpace(factory.Inference.Rates.Models[0].Name)
+	if declared != "" && harnessModel != "" {
+		return "", fmt.Errorf("agentDefaults.model is required")
+	}
+	name := declared
+	if name == "" {
+		name = harnessModel
+	}
 	if name == "" || name == "auto" {
-		return "", fmt.Errorf("model is required")
+		return "", fmt.Errorf("agentDefaults.model is required")
 	}
-	return name, nil
+	if factory.Inference == nil || factory.Inference.Rates == nil {
+		return "", fmt.Errorf("model %s is not in inference.rates", name)
+	}
+	for _, model := range factory.Inference.Rates.Models {
+		if strings.TrimSpace(model.Name) == name {
+			return name, nil
+		}
+	}
+	return "", fmt.Errorf("model %s is not in inference.rates", name)
+}
+
+// factorySpendPrice is this factory's frozen inference.rates document.
+// factoryd still meters the process on one gateway price; that copy is
+// applied in internal/server, which this driver does not change.
+func factorySpendPrice(factory definition.Factory) (string, error) {
+	if _, err := factoryModel(factory); err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(factory.Inference.Rates)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
 }
 
 func factoryTitle(factory definition.Factory) (string, error) {

@@ -15,7 +15,6 @@ import (
 const (
 	fixtureRepo  = "example/primary"
 	RefPrefix    = "factory/draft-"
-	ModelID      = "nous/claude-sonnet-5.5"
 	ConfirmValue = "factory-live"
 	D6A          = "32bf972169c354d7f418e86178e43a24cdcfaf16"
 	D6B          = "85a4b843a7b7117e9f507ad1c0f6cef9b5d89686"
@@ -326,6 +325,8 @@ func checkP8(w World) Row {
 	if w.CallCapCents < 1 {
 		return Row{Check: checkBudget, Detail: "spend cap is unset"}
 	}
+	// docs/16:186-190: the hard stop is budget.ceilingCents. The invocation
+	// ceiling may be lower. There is no separate per-call constant.
 	if cents > w.CallCapCents {
 		return Row{Check: checkBudget, Detail: fmt.Sprintf("W=%d exceeds cap", cents)}
 	}

@@ -208,6 +208,10 @@ func bootAndRunChain(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = srv.Close() }()
+	// srv.SpendPrice is the process gateway document. Per-factory frozen rates
+	// are copied onto the invocation inside internal/server, which TF-0 owns,
+	// so this process still meters both factories on that one document.
+	// Each harness below receives its own inference.rates.
 	price := srv.SpendPrice()
 	if strings.TrimSpace(price) == "" {
 		return errors.New("spend price")
@@ -269,7 +273,7 @@ func bootAndRunChain(ctx context.Context) error {
 	}
 	var ran []ChainResult
 	for _, side := range sides {
-		result, err := runOneFactory(ctx, side.dir, side.role, side.factory, side.pins, side.request, srv, st, raw, "http://"+ln.Addr().String(), apiKey, modelURL, modelKey, price, baseOut)
+		result, err := runOneFactory(ctx, side.dir, side.role, side.factory, side.pins, side.request, srv, st, raw, "http://"+ln.Addr().String(), apiKey, modelURL, modelKey, baseOut)
 		if err != nil {
 			return err
 		}
@@ -281,7 +285,7 @@ func bootAndRunChain(ctx context.Context) error {
 	return proveLiveIsolation(ctx, "http://"+ln.Addr().String(), st, ran[0], ran[1], left.Budget.CeilingCents, right.Budget.CeilingCents)
 }
 
-func runOneFactory(ctx context.Context, dir, role string, factory definition.Factory, pins rolePins, request int64, srv *server.Server, st *store.Store, dsn, base, apiKey, modelURL, modelKey, price, baseOut string) (ChainResult, error) {
+func runOneFactory(ctx context.Context, dir, role string, factory definition.Factory, pins rolePins, request int64, srv *server.Server, st *store.Store, dsn, base, apiKey, modelURL, modelKey, baseOut string) (ChainResult, error) {
 	title, err := factoryTitle(factory)
 	if err != nil {
 		return ChainResult{}, err
@@ -291,6 +295,10 @@ func runOneFactory(ctx context.Context, dir, role string, factory definition.Fac
 		return ChainResult{}, err
 	}
 	goal, err := loadGoalFile(dir)
+	if err != nil {
+		return ChainResult{}, err
+	}
+	ownPrice, err := factorySpendPrice(factory)
 	if err != nil {
 		return ChainResult{}, err
 	}
@@ -333,7 +341,7 @@ func runOneFactory(ctx context.Context, dir, role string, factory definition.Fac
 	}
 	result, err := RunLive(ctx, ChainInput{
 		Server: srv, Store: st, DSN: dsn, BaseURL: base,
-		APIKey: apiKey, ModelURL: modelURL, ModelKey: modelKey, Price: price,
+		APIKey: apiKey, ModelURL: modelURL, ModelKey: modelKey, Price: ownPrice,
 		Tree: tree, RoleDir: role, Ceiling: request,
 		DefinitionCeiling: factory.Budget.CeilingCents, Mode: "live",
 		Model: model, Title: title, Goal: goal,
@@ -722,6 +730,14 @@ func chargeLeavesOther(ctx context.Context, base string, st *store.Store, key, f
 	if err != nil {
 		return err
 	}
+	if err := isolationBudgets(before, after, otherBefore, otherAfter, ceiling); err != nil {
+		return err
+	}
+	noteIsolation("budget")
+	return nil
+}
+
+func isolationBudgets(before, after, otherBefore, otherAfter store.FactoryBudget, ceiling int64) error {
 	if otherAfter.SpentCents != otherBefore.SpentCents || otherAfter.ReservedCents != otherBefore.ReservedCents {
 		return errors.New("charge changed the other factory budget")
 	}
@@ -731,7 +747,6 @@ func chargeLeavesOther(ctx context.Context, base string, st *store.Store, key, f
 	if after.ReservedCents <= before.ReservedCents && after.SpentCents <= before.SpentCents {
 		return errors.New("charge was not recorded")
 	}
-	noteIsolation("budget")
 	return nil
 }
 

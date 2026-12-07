@@ -33,6 +33,7 @@ type ChainManifest struct {
 	Repo         string `json:"repo,omitempty"`
 	RefPrefix    string `json:"refPrefix,omitempty"`
 	Title        string `json:"title,omitempty"`
+	Name         string `json:"name,omitempty"`
 }
 
 func writeChainArtifact(ctx context.Context, dir, work, head, pin, dsn, evidenceRun, invocationID string) error {
@@ -78,6 +79,7 @@ func writeChainArtifact(ctx context.Context, dir, work, head, pin, dsn, evidence
 		Repo:        strings.TrimSpace(os.Getenv("FACTORY_PUBLISH_DRAFT_REPO")),
 		RefPrefix:   strings.TrimSpace(os.Getenv("FACTORY_REF_PREFIX")),
 		Title:       strings.TrimSpace(os.Getenv("FACTORY_PUBLISH_TITLE")),
+		Name:        strings.TrimSpace(os.Getenv("FACTORY_PRIMARY_NAME")),
 	}
 	body, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -246,20 +248,132 @@ func PublishFromDir(ctx context.Context, dir string) error {
 	return nil
 }
 
+// publishSpec is one definition's publish settings, from read-defs.
+// The chain artifact does not supply these.
+type publishSpec struct {
+	Name      string
+	Repo      string
+	RefPrefix string
+	Pin       string
+	IssueKey  string
+	Package   string
+	Mutation  string
+	RoleRepo  string
+}
+
+func publishSpecs() ([]publishSpec, error) {
+	rows := []publishSpec{
+		{
+			Name: os.Getenv("FACTORY_PRIMARY_NAME"), Repo: os.Getenv("PRIMARY_REPO"),
+			RefPrefix: os.Getenv("PRIMARY_REF_PREFIX"), Pin: os.Getenv("PRIMARY_PIN"),
+			IssueKey: os.Getenv("PRIMARY_ISSUE_KEY"), Package: os.Getenv("PRIMARY_EVIDENCE_PACKAGE"),
+			Mutation: os.Getenv("PRIMARY_EVIDENCE_MUTATION"), RoleRepo: os.Getenv("PRIMARY_ROLE_REPO"),
+		},
+		{
+			Name: os.Getenv("SECOND_NAME"), Repo: os.Getenv("SECOND_REPO"),
+			RefPrefix: os.Getenv("SECOND_REF_PREFIX"), Pin: os.Getenv("SECOND_PIN"),
+			IssueKey: os.Getenv("SECOND_ISSUE_KEY"), Package: os.Getenv("SECOND_EVIDENCE_PACKAGE"),
+			Mutation: os.Getenv("SECOND_EVIDENCE_MUTATION"), RoleRepo: os.Getenv("SECOND_ROLE_REPO"),
+		},
+	}
+	var out []publishSpec
+	for _, spec := range rows {
+		spec.Name = strings.TrimSpace(spec.Name)
+		if spec.Name == "" {
+			continue
+		}
+		out = append(out, spec)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("factory name is required")
+	}
+	return out, nil
+}
+
+func specFor(name string) (publishSpec, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return publishSpec{}, errors.New("factory name is required")
+	}
+	specs, err := publishSpecs()
+	if err != nil {
+		return publishSpec{}, err
+	}
+	for _, spec := range specs {
+		if spec.Name == name {
+			return spec, nil
+		}
+	}
+	return publishSpec{}, fmt.Errorf("factory %s matches no definition", name)
+}
+
+func bindPublishSpec(spec publishSpec) error {
+	pairs := [][2]string{
+		{"ROLE_PIN", spec.Pin},
+		{"FACTORY_EVIDENCE_PACKAGE", spec.Package},
+		{"FACTORY_EVIDENCE_MUTATION", spec.Mutation},
+		{"FACTORY_PUBLISH_DRAFT_REPO", spec.Repo},
+		{"FACTORY_REF_PREFIX", spec.RefPrefix},
+		{"FACTORY_ISSUE_KEY", spec.IssueKey},
+		{"FACTORY_ROLE_SOURCE_REPO", spec.RoleRepo},
+	}
+	for _, pair := range pairs {
+		if strings.TrimSpace(pair[1]) == "" {
+			return fmt.Errorf("%s is required", pair[0])
+		}
+		if err := os.Setenv(pair[0], strings.TrimSpace(pair[1])); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func manifestMatchesDefinition(manifest ChainManifest, spec publishSpec) error {
+	if strings.TrimSpace(manifest.Repo) == "" {
+		return errors.New("publish repo is required")
+	}
+	if strings.TrimSpace(manifest.Repo) != strings.TrimSpace(spec.Repo) {
+		return errors.New("publish repo does not match the definition")
+	}
+	if strings.TrimSpace(manifest.RefPrefix) == "" {
+		return errors.New("ref prefix is required")
+	}
+	if strings.TrimSpace(manifest.RefPrefix) != strings.TrimSpace(spec.RefPrefix) {
+		return errors.New("ref prefix does not match the definition")
+	}
+	return nil
+}
+
+func readManifest(dir string) (ChainManifest, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return ChainManifest{}, err
+	}
+	var manifest ChainManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return ChainManifest{}, err
+	}
+	return manifest, nil
+}
+
 func publishOne(ctx context.Context, dir string) error {
-	manifest, err := ValidateChainArtifact(dir)
+	manifest, err := readManifest(dir)
 	if err != nil {
 		return err
 	}
-	if manifest.Repo != "" {
-		if err := os.Setenv("FACTORY_PUBLISH_DRAFT_REPO", manifest.Repo); err != nil {
-			return err
-		}
+	spec, err := specFor(manifest.Name)
+	if err != nil {
+		return err
 	}
-	if manifest.RefPrefix != "" {
-		if err := os.Setenv("FACTORY_REF_PREFIX", manifest.RefPrefix); err != nil {
-			return err
-		}
+	if err := manifestMatchesDefinition(manifest, spec); err != nil {
+		return err
+	}
+	if err := bindPublishSpec(spec); err != nil {
+		return err
+	}
+	manifest, err = ValidateChainArtifact(dir)
+	if err != nil {
+		return err
 	}
 	if strings.TrimSpace(manifest.Title) == "" {
 		return errors.New("publish.title is required")
@@ -302,7 +416,7 @@ func publishOne(ctx context.Context, dir string) error {
 	if err := fetchPinWithHelper(ctx, pinDir, pin, helper); err != nil {
 		return err
 	}
-	return pushDraft(ctx, dir, manifest, tok.Value, helper)
+	return pushDraft(ctx, dir, manifest, tok.Value, helper, spec.IssueKey)
 }
 
 func mintWriteToken(ctx context.Context, key *rsa.PrivateKey, appID, inst int64) (mintedToken, error) {
@@ -376,7 +490,7 @@ func writeCredentialHelper(token string) (string, error) {
 	return helperPath, nil
 }
 
-func pushDraft(ctx context.Context, dir string, manifest ChainManifest, token, helperPath string) error {
+func pushDraft(ctx context.Context, dir string, manifest ChainManifest, token, helperPath, issueKey string) error {
 	work, err := os.MkdirTemp("", "factory-publish-")
 	if err != nil {
 		return err
@@ -419,12 +533,16 @@ func pushDraft(ctx context.Context, dir string, manifest ChainManifest, token, h
 	if err := git(credentialGitArgs(helperPath, "push", remote, manifest.Head+":"+ref)...); err != nil {
 		return err
 	}
+	issueKey = strings.TrimSpace(issueKey)
+	if issueKey == "" {
+		return errors.New("publish.issueKey is required")
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"title": manifest.Title,
 		"head":  prefix + "artifact",
 		"base":  "main",
 		"draft": true,
-		"body":  "Head " + manifest.Head + "\nPin " + manifest.Pin + "\nRefs #454\nDraft by Factory; human review required; Factory will not merge.\n",
+		"body":  "Head " + manifest.Head + "\nPin " + manifest.Pin + "\nRefs " + issueKey + "\nDraft by Factory; human review required; Factory will not merge.\n",
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, githubBase()+"/repos/"+repo+"/pulls", bytes.NewReader(payload))
 	if err != nil {

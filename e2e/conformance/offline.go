@@ -247,7 +247,7 @@ func workedPrice() harness.SpendPrice {
 		PromptByteCap: 400000,
 		MaxTokens:     8192,
 		Models: []harness.ModelRate{
-			{Name: ModelID, InputCostPerToken: "0.000003", OutputCostPerToken: "0.000015", CacheCreationInputTokenCost: "0.00000375"},
+			{Name: "fixture/model", InputCostPerToken: "0.000003", OutputCostPerToken: "0.000015", CacheCreationInputTokenCost: "0.00000375"},
 			{Name: "fallback", InputCostPerToken: "0.000003", OutputCostPerToken: "0.000015"},
 		},
 	}
