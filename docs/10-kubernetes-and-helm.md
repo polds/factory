@@ -340,12 +340,15 @@ workers:
   `ghcr.io/polds/factory-operator`, and `ghcr.io/polds/oz-agent-worker`.
   Postgres and MinIO stay on their upstream registries.
   `.github/workflows/publish-images.yml` pushes those three images on main,
-  tagged with that commit. GitHub creates a new org package as private, and
-  the workflow token cannot change visibility. After the first push to main,
-  set each package public once (the page exists after that push):
-  `https://github.com/orgs/polds/packages/container/package/factoryd/settings`,
+  tagged with that commit. `polds` is a GitHub user, so GitHub creates a new
+  user package as private, and the workflow token cannot change visibility.
+  After the first push to main, set each package public once (the page exists
+  after that push):
+  `https://github.com/users/polds/packages/container/factoryd/settings`,
   and the same page for `factory-operator` and `oz-agent-worker`. The
-  visibility job fails until each package is public. `global.imagePullSecrets` stays
+  visibility job fails until each package is public. An empty
+  `global.image.registry` still renders an unscoped local name (the dev
+  overlay). A null registry fails the render. `global.imagePullSecrets` stays
   empty unless the operator points the chart at a private registry.
 - **In-chart Postgres and MinIO are opt-in and labelled dev/eval.** They exist so
   `helm install` works in five minutes; shipping them as defaults would quietly encourage

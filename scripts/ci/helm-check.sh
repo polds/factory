@@ -96,6 +96,24 @@ assert_published_registry() {
   fi
   echo "empty registry renders unscoped names"
   rm -f "${out}"
+
+  local err
+  err="$(mktemp)"
+  if "${HELM}" template "${release}" "${chart}" --namespace "${namespace}" \
+    --set global.image.tag=test \
+    --set global.image.registry=null >/dev/null 2>"${err}"; then
+    echo "null registry: rendering succeeded" >&2
+    rm -f "${err}"
+    exit 1
+  fi
+  if ! grep -q "global.image.registry is null" "${err}"; then
+    echo "null registry: unexpected render error" >&2
+    cat "${err}" >&2
+    rm -f "${err}"
+    exit 1
+  fi
+  echo "null registry: refused"
+  rm -f "${err}"
 }
 
 assert_published_registry

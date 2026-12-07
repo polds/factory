@@ -4,7 +4,7 @@
 # factoryd, factory-operator, and oz-agent-worker and pushes each tagged
 # with the commit SHA. Empty and "latest" never publish. Postgres, MinIO,
 # and the scanner runner are not chart images and are not built here.
-# A new org package is private until an admin sets it public. The
+# A new user package is private until its owner sets it public. The
 # visibility job fails until that one-time step is done.
 name: publish images
 
@@ -18,7 +18,9 @@ permissions:
 
 concurrency:
   group: publish-images-${{ github.ref }}
-  cancel-in-progress: true
+  # A pull request may cancel its own earlier run. A main push must not
+  # cancel an older SHA's publish, or one of the three images would be missing.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:

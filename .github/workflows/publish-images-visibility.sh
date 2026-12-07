@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# A published org package must be public. GitHub creates it private, and the
+# A published user package must be public. GitHub creates it private, and the
 # workflow token cannot change visibility. require_public prints the one-time
-# settings URL and fails until an org admin sets the package public.
+# settings URL and fails until the user sets the package public.
+# polds is a user account, so the packages API is users/<owner>/packages.
 set -euo pipefail
 
 require_public() {
-  local org="$1"
+  local owner="$1"
   local name="$2"
   local visibility="$3"
-  if [[ ! "${org}" =~ ^[A-Za-z0-9][A-Za-z0-9-]+$ ]]; then
-    echo "refusing package org" >&2
+  if [[ ! "${owner}" =~ ^[A-Za-z0-9][A-Za-z0-9-]+$ ]]; then
+    echo "refusing package owner" >&2
     return 1
   fi
   if [[ ! "${name}" =~ ^[a-z0-9][a-z0-9.-]+$ ]]; then
@@ -18,37 +19,47 @@ require_public() {
   fi
   if [[ "${visibility}" != "public" ]]; then
     echo "${name} visibility is ${visibility:-empty}; package must be public" >&2
-    echo "one-time: set the package public at https://github.com/orgs/${org}/packages/container/package/${name}/settings" >&2
+    echo "one-time: set the package public at https://github.com/users/${owner}/packages/container/${name}/settings" >&2
     return 1
   fi
   echo "${name} visibility public"
 }
 
 fetch_visibility() {
-  local org="$1"
+  local owner="$1"
   local name="$2"
-  gh api "orgs/${org}/packages/container/${name}" --jq .visibility
+  gh api "users/${owner}/packages/container/${name}" --jq .visibility
 }
 
 main() {
   if [[ $# -lt 2 ]]; then
-    echo "usage: publish-images-visibility.sh <org> <package>..." >&2
+    echo "usage: publish-images-visibility.sh <owner> <package>..." >&2
     exit 2
   fi
-  local org="$1"
+  local attempts="${VISIBILITY_ATTEMPTS:-5}"
+  local pause="${VISIBILITY_RETRY_SLEEP:-2}"
+  if [[ ! "${attempts}" =~ ^[0-9]+$ || ! "${pause}" =~ ^[0-9]+$ ]]; then
+    echo "refusing visibility retry settings" >&2
+    exit 1
+  fi
+  local owner="$1"
   shift
   local name visibility attempt
   for name in "$@"; do
     visibility=""
-    for attempt in 1 2 3 4 5; do
-      if visibility="$(fetch_visibility "${org}" "${name}")"; then
+    attempt=1
+    while [[ "${attempt}" -le "${attempts}" ]]; do
+      if visibility="$(fetch_visibility "${owner}" "${name}")"; then
         break
       fi
       echo "${name}: visibility read failed (attempt ${attempt})" >&2
       visibility=""
-      sleep 2
+      if [[ "${attempt}" -lt "${attempts}" ]]; then
+        sleep "${pause}"
+      fi
+      attempt=$((attempt + 1))
     done
-    require_public "${org}" "${name}" "${visibility}"
+    require_public "${owner}" "${name}" "${visibility}"
   done
 }
 

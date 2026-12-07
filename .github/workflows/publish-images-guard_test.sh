@@ -76,6 +76,28 @@ if grep -q 'ghcr.io/acme' "${values}"; then
   exit 1
 fi
 
+user_settings="https://github.com/users/polds/packages/container/"
+org_hit="$(grep -n -E 'github.com/orgs/|orgs/[^[:space:]]*/packages' \
+  "${root}/.github/workflows/publish-images-visibility.sh" \
+  "${workflow}" \
+  "${root}/docs/10-kubernetes-and-helm.md" || true)"
+if [[ -n "${org_hit}" ]]; then
+  echo "org packages URL or API path remains" >&2
+  printf '%s\n' "${org_hit}" >&2
+  exit 1
+fi
+echo "org packages path: absent"
+
+if ! grep -F "cancel-in-progress: \${{ github.event_name == 'pull_request' }}" "${workflow}" >/dev/null; then
+  echo "cancel-in-progress is not limited to pull_request" >&2
+  exit 1
+fi
+if grep -F 'cancel-in-progress: true' "${workflow}" >/dev/null; then
+  echo "cancel-in-progress true would cancel a main publish" >&2
+  exit 1
+fi
+echo "cancel-in-progress is pull_request only"
+
 # shellcheck source=.github/workflows/publish-images-visibility.sh
 source "${root}/.github/workflows/publish-images-visibility.sh"
 if ! require_public "polds" "factoryd" "public" >/dev/null; then
@@ -89,8 +111,8 @@ if require_public "polds" "factoryd" "private" >"${err}" 2>&1; then
   rm -f "${err}"
   exit 1
 fi
-if ! grep -q "https://github.com/orgs/polds/packages/container/package/factoryd/settings" "${err}"; then
-  echo "visibility private: missing settings URL" >&2
+if ! grep -F "${user_settings}" "${err}" >/dev/null; then
+  echo "visibility private: missing user settings URL" >&2
   cat "${err}" >&2
   rm -f "${err}"
   exit 1
@@ -98,15 +120,127 @@ fi
 echo "visibility private: refused"
 rm -f "${err}"
 visibility=""
-for visibility in internal ""; do
+for visibility in internal "" null; do
   err="$(mktemp)"
   if require_public "polds" "factoryd" "${visibility}" >"${err}" 2>&1; then
     echo "visibility ${visibility:-empty}: accepted" >&2
     rm -f "${err}"
     exit 1
   fi
+  if ! grep -F "${user_settings}" "${err}" >/dev/null; then
+    echo "visibility ${visibility:-empty}: missing user settings URL" >&2
+    cat "${err}" >&2
+    rm -f "${err}"
+    exit 1
+  fi
   echo "visibility ${visibility:-empty}: refused"
   rm -f "${err}"
 done
+
+run_visibility() {
+  local label="$1"
+  local want="$2"
+  local map="$3"
+  shift 3
+  local dir log err code
+  dir="$(mktemp -d)"
+  log="$(mktemp)"
+  err="$(mktemp)"
+  cat >"${dir}/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "${FAKE_GH_LOG}"
+if [[ "${1:-}" != "api" ]]; then
+  echo "fake gh: expected api" >&2
+  exit 2
+fi
+path="${2:-}"
+case "${path}" in
+  users/*/packages/container/*) ;;
+  *)
+    echo "fake gh: refusing ${path}" >&2
+    exit 1
+    ;;
+esac
+name="${path##*/}"
+while IFS= read -r line; do
+  case "${line}" in
+    "${name}="*)
+      value="${line#*=}"
+      case "${value}" in
+        error|404)
+          echo "fake gh: ${name} ${value}" >&2
+          exit 1
+          ;;
+        null)
+          printf '%s\n' "null"
+          exit 0
+          ;;
+        *)
+          printf '%s\n' "${value}"
+          exit 0
+          ;;
+      esac
+      ;;
+  esac
+done <<MAP
+${FAKE_GH_MAP}
+MAP
+echo "fake gh: no result for ${name}" >&2
+exit 1
+EOF
+  chmod 755 "${dir}/gh"
+  code=0
+  PATH="${dir}:${PATH}" FAKE_GH_LOG="${log}" FAKE_GH_MAP="${map}" \
+    VISIBILITY_ATTEMPTS=1 VISIBILITY_RETRY_SLEEP=0 \
+    bash "${root}/.github/workflows/publish-images-visibility.sh" "$@" >"${err}" 2>&1 || code=$?
+  if grep -q 'orgs/' "${log}" "${err}"; then
+    echo "${label}: used the org packages API" >&2
+    cat "${log}" "${err}" >&2
+    rm -rf "${dir}"
+    rm -f "${log}" "${err}"
+    exit 1
+  fi
+  if [[ "${code}" -ne "${want}" ]]; then
+    echo "${label}: exit ${code}, want ${want}" >&2
+    cat "${log}" "${err}" >&2
+    rm -rf "${dir}"
+    rm -f "${log}" "${err}"
+    exit 1
+  fi
+  if [[ "${want}" -ne 0 ]] && ! grep -F "${user_settings}" "${err}" >/dev/null; then
+    echo "${label}: missing user settings URL" >&2
+    cat "${err}" >&2
+    rm -rf "${dir}"
+    rm -f "${log}" "${err}"
+    exit 1
+  fi
+  if ! grep -q 'users/polds/packages/container/' "${log}"; then
+    echo "${label}: did not call the user packages API" >&2
+    cat "${log}" >&2
+    rm -rf "${dir}"
+    rm -f "${log}" "${err}"
+    exit 1
+  fi
+  rm -rf "${dir}"
+  rm -f "${log}" "${err}"
+  if [[ "${want}" -eq 0 ]]; then
+    echo "${label}: accepted"
+  else
+    echo "${label}: refused"
+  fi
+}
+
+public_map=$'factoryd=public\nfactory-operator=public\noz-agent-worker=public'
+run_visibility "visibility three public" 0 "${public_map}" \
+  polds factoryd factory-operator oz-agent-worker
+run_visibility "visibility 404" 1 $'factoryd=404' polds factoryd
+run_visibility "visibility null" 1 $'factoryd=null' polds factoryd
+run_visibility "visibility api error" 1 $'factoryd=error' polds factoryd
+run_visibility "visibility private api" 1 $'factoryd=private' polds factoryd
+run_visibility "visibility internal api" 1 $'factoryd=internal' polds factoryd
+mixed_map=$'factoryd=public\nfactory-operator=private\noz-agent-worker=public'
+run_visibility "visibility mixed" 1 "${mixed_map}" \
+  polds factoryd factory-operator oz-agent-worker
 
 echo "publish-images guard PASS"
