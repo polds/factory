@@ -769,6 +769,9 @@ func TestM5bWebhookDeliveryPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 4, 2, 12, 0, 0, 0, time.UTC)
+	// A zero ExpiresAt is stored as received_at+7d (2026-04-09). cronTick
+	// purges expires_at <= now, which deletes that fixture on a current clock.
+	expires := time.Now().Add(24 * time.Hour)
 	for i := 0; i < 60; i++ {
 		_, _, err := env.srv.store.InsertDelivery(ctx, store.Delivery{
 			FactoryID:  factoryID,
@@ -776,11 +779,16 @@ func TestM5bWebhookDeliveryPage(t *testing.T) {
 			WebhookUID: reg.UID,
 			DeliveryID: fmt.Sprintf("d-%02d", i),
 			ReceivedAt: base.Add(time.Duration(i) * time.Second),
+			ExpiresAt:  expires,
 			Body:       []byte(`{}`),
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The same purge cronTick runs. Expired fixtures disappear; these must not.
+	if _, err := env.srv.store.PurgeExpiredDeliveries(ctx, time.Now()); err != nil {
+		t.Fatal(err)
 	}
 	code, raw := env.authed(t, http.MethodGet, "/api/v1/factory/"+factoryID+"/webhooks/"+reg.UID+"/deliveries", "")
 	if code != http.StatusOK {
