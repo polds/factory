@@ -5,74 +5,29 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/polds/factory/internal/api"
 )
 
 // NativeRoleFile is one frozen role file. Bytes are content, not a grant.
-type NativeRoleFile struct {
-	Name    string `json:"name"`
-	SHA256  string `json:"sha256"`
-	GitBlob string `json:"gitBlob"`
-	Bytes   []byte `json:"bytes"`
-}
+type NativeRoleFile = api.NativeRoleFile
 
 // NativePersona is one frozen roster entry.
-type NativePersona struct {
-	Name            string           `json:"name"`
-	ReportsTo       string           `json:"reportsTo"`
-	SpawnableBy     []string         `json:"spawnableBy"`
-	Role            string           `json:"role"`
-	SourceReportsTo string           `json:"sourceReportsTo,omitempty"`
-	SourceDottedTo  string           `json:"sourceDottedTo,omitempty"`
-	Files           []NativeRoleFile `json:"files,omitempty"`
-}
+type NativePersona = api.NativePersona
 
 // NativeTreeRequest freezes a roster. Principal is not a field.
-type NativeTreeRequest struct {
-	Personas              []NativePersona        `json:"personas"`
-	MaxDepth              int                    `json:"maxDepth"`
-	AbsoluteMaxDepth      int                    `json:"absoluteMaxDepth"`
-	AllowAncestorShortcut bool                   `json:"allowAncestorShortcut"`
-	Delegation            string                 `json:"delegation"`
-	Synthetic             bool                   `json:"synthetic"`
-	NativeHierarchy       bool                   `json:"nativeHierarchy"`
-	CeilingCents          int64                  `json:"ceilingCents"`
-	Slots                 int                    `json:"slots"`
-	MaxLive               int                    `json:"maxLive"`
-	SharedKey             bool                   `json:"sharedKey"`
-	AgentID               string                 `json:"agentId,omitempty"`
-	WorkItemID            string                 `json:"workItemId,omitempty"`
-	Stage                 string                 `json:"stage,omitempty"`
-	SourceCommit          string                 `json:"sourceCommit,omitempty"`
-	RosterSHA256          string                 `json:"rosterSha256,omitempty"`
-	RosterGitBlob         string                 `json:"rosterGitBlob,omitempty"`
-	BundleMode            string                 `json:"bundleMode,omitempty"`
-	Publish               *NativePublishRequest  `json:"publish,omitempty"`
-	Evidence              *NativeEvidenceRequest `json:"evidence,omitempty"`
-}
+type NativeTreeRequest = api.NativeTreeRequest
 
 // NativePublishRequest narrows issue key, title, body, and ref prefix.
 // It has no repo. The repo comes from the definition.
-type NativePublishRequest struct {
-	IssueKey  string `json:"issueKey,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Body      string `json:"body,omitempty"`
-	RefPrefix string `json:"refPrefix,omitempty"`
-}
+type NativePublishRequest = api.NativePublishRequest
 
 // NativeEvidenceRequest narrows the package and the mutation path.
 // Sentinel and break come from the definition.
-type NativeEvidenceRequest struct {
-	Package  string `json:"package,omitempty"`
-	Mutation string `json:"mutation,omitempty"`
-}
+type NativeEvidenceRequest = api.NativeEvidenceRequest
 
 // NativeTreeOpened is the pinned policy.
-type NativeTreeOpened struct {
-	Digest       string `json:"digest"`
-	StageOwner   string `json:"stageOwner"`
-	RootTaskID   string `json:"rootTaskId"`
-	InvocationID string `json:"invocationId"`
-}
+type NativeTreeOpened = api.NativeTreeOpened
 
 // NativeDelegateRequest spawns one child.
 type NativeDelegateRequest struct {
@@ -84,32 +39,13 @@ type NativeDelegateRequest struct {
 }
 
 // NativeDelegateResult is the one child for the key.
-type NativeDelegateResult struct {
-	ChildID          string `json:"childId"`
-	ReservationID    string `json:"reservationId"`
-	ReservationCents int64  `json:"reservationCents"`
-	Replay           bool   `json:"replay"`
-}
+type NativeDelegateResult = api.NativeDelegateResult
 
 // NativeActivateRequest starts one fenced execution.
-type NativeActivateRequest struct {
-	AgentID    string `json:"agentId,omitempty"`
-	WorkItemID string `json:"workItemId,omitempty"`
-	Stage      string `json:"stage,omitempty"`
-}
+type NativeActivateRequest = api.NativeActivateRequest
 
 // NativeActivation is one fenced execution.
-type NativeActivation struct {
-	ID           string `json:"id"`
-	TaskID       string `json:"taskId"`
-	RunID        string `json:"runId"`
-	ExecutionID  string `json:"executionId"`
-	Fence        int64  `json:"fence"`
-	State        string `json:"state"`
-	StageOwner   bool   `json:"stageOwner"`
-	CapacityHeld bool   `json:"capacityHeld"`
-	PriorRunID   string `json:"priorRunId,omitempty"`
-}
+type NativeActivation = api.NativeActivation
 
 // OpenNativeTree posts the frozen roster.
 func (c *Client) OpenNativeTree(ctx context.Context, factoryUID, invocationID string, req NativeTreeRequest) (NativeTreeOpened, error) {
@@ -136,35 +72,16 @@ func (c *Client) ActivateNative(ctx context.Context, factoryUID, taskID string, 
 }
 
 // NativeParkRequest records blockers and releases the worker slot.
-type NativeParkRequest struct {
-	BlockerIDs []string `json:"blockerIds"`
-}
+type NativeParkRequest = api.NativeParkRequest
 
 // NativeWakeRunRequest delivers input to a live task.
-type NativeWakeRunRequest struct {
-	NegotiatedSteer bool `json:"negotiatedSteer"`
-}
+type NativeWakeRunRequest = api.NativeWakeRunRequest
 
 // NativeWakeRunResult is how the wake was applied.
-type NativeWakeRunResult struct {
-	Delivery    string           `json:"delivery"`
-	Activation  NativeActivation `json:"activation"`
-	PriorRunID  string           `json:"priorRunId,omitempty"`
-	PriorStatus string           `json:"priorStatus,omitempty"`
-	LinkedRunID string           `json:"linkedRunId,omitempty"`
-}
+type NativeWakeRunResult = api.NativeWakeRunResult
 
 // NativeJoinResult does not include a synthesized child.
-type NativeJoinResult struct {
-	ParentTaskID       string   `json:"parentTaskId"`
-	Policy             string   `json:"policy"`
-	Status             string   `json:"status"`
-	Synthesized        bool     `json:"synthesized"`
-	SpawnedReplacement bool     `json:"spawnedReplacement"`
-	Unresolved         []string `json:"unresolved"`
-	RunID              string   `json:"runId,omitempty"`
-	StageOwner         bool     `json:"stageOwner"`
-}
+type NativeJoinResult = api.NativeJoinResult
 
 // NativeCompleteRequest marks the task succeeded or failed.
 type NativeCompleteRequest struct {

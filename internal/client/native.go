@@ -2,127 +2,55 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/polds/factory/internal/api"
 )
 
 // NativeTaskRequest is the create body. The principal is the API key, not a field.
-type NativeTaskRequest struct {
-	InvocationID string   `json:"invocationId"`
-	ParentTaskID string   `json:"parentTaskId,omitempty"`
-	Assignee     string   `json:"assignee"`
-	BlockerIDs   []string `json:"blockerIds,omitempty"`
-	ActivationID string   `json:"activationId,omitempty"`
-	ExecutionID  string   `json:"executionId,omitempty"`
-	BudgetScope  string   `json:"budgetScope,omitempty"`
-}
+type NativeTaskRequest = api.NativeTaskRequest
 
 // NativeTask is a native task. LinearIssue is null.
-type NativeTask struct {
-	ID           string   `json:"id"`
-	TaskRef      string   `json:"taskRef"`
-	FactoryID    string   `json:"factoryId"`
-	InvocationID string   `json:"invocationId"`
-	ParentTaskID string   `json:"parentTaskId,omitempty"`
-	Assignee     string   `json:"assignee"`
-	BlockerIDs   []string `json:"blockerIds"`
-	ActivationID string   `json:"activationId,omitempty"`
-	ExecutionID  string   `json:"executionId,omitempty"`
-	Status       string   `json:"status"`
-	BudgetScope  string   `json:"budgetScope,omitempty"`
-	LinearIssue  *string  `json:"linearIssue"`
-}
+type NativeTask = api.NativeTask
 
 // NativeCommentRequest is a comment or mention.
-type NativeCommentRequest struct {
-	Body string `json:"body"`
-	Kind string `json:"kind,omitempty"`
-}
+type NativeCommentRequest = api.NativeCommentRequest
 
 // NativeAssignRequest routes the task to assignee.
-type NativeAssignRequest struct {
-	Assignee string `json:"assignee"`
-}
+type NativeAssignRequest = api.NativeAssignRequest
 
 // NativeEventResult is the committed ledger position.
-type NativeEventResult struct {
-	LedgerSeq   int64  `json:"ledgerSeq"`
-	MessageID   string `json:"messageId"`
-	DeliveryID  string `json:"deliveryId,omitempty"`
-	WakePending bool   `json:"wakePending"`
-}
+type NativeEventResult = api.NativeEventResult
 
 // NativeInboxPage is one inbox page. NextCursor is opaque.
-type NativeInboxPage struct {
-	Deliveries []NativeDelivery `json:"deliveries"`
-	NextCursor string           `json:"nextCursor,omitempty"`
-}
+type NativeInboxPage = api.NativeInboxPage
 
 // NativeDelivery is one projected delivery.
-type NativeDelivery struct {
-	DeliveryID   string `json:"deliveryId"`
-	MessageID    string `json:"messageId"`
-	InvocationID string `json:"invocationId"`
-	TaskID       string `json:"taskId"`
-	Assignee     string `json:"assignee"`
-	Body         string `json:"body"`
-	Kind         string `json:"kind"`
-	LedgerSeq    int64  `json:"ledgerSeq"`
-}
+type NativeDelivery = api.NativeDelivery
 
 // NativeApplyResult reports the durable apply.
-type NativeApplyResult struct {
-	MessageID string `json:"messageId"`
-	TaskID    string `json:"taskId"`
-	Applied   bool   `json:"applied"`
-}
+type NativeApplyResult = api.NativeApplyResult
 
 // NativeAckResult is an explicit ack.
-type NativeAckResult struct {
-	DeliveryID string `json:"deliveryId"`
-	MessageID  string `json:"messageId"`
-	TaskID     string `json:"taskId"`
-	Duplicate  bool   `json:"duplicate"`
-}
+type NativeAckResult = api.NativeAckResult
 
 // NativeRedelivery is a new delivery of an existing message.
-type NativeRedelivery struct {
-	DeliveryID string `json:"deliveryId"`
-	MessageID  string `json:"messageId"`
-	TaskID     string `json:"taskId"`
-}
+type NativeRedelivery = api.NativeRedelivery
 
 // NativeClaim is the inbox fence.
-type NativeClaim struct {
-	TaskID   string `json:"taskId"`
-	Holder   string `json:"holder"`
-	Fence    int64  `json:"fence"`
-	Accepted bool   `json:"accepted"`
-}
+type NativeClaim = api.NativeClaim
 
 // NativeWake is a pending coalesced wake intent.
-type NativeWake struct {
-	TaskID        string `json:"taskId"`
-	Assignee      string `json:"assignee"`
-	Reason        string `json:"reason"`
-	Pending       bool   `json:"pending"`
-	CoalesceCount int64  `json:"coalesceCount"`
-}
+type NativeWake = api.NativeWake
 
 // NativeOutboxPage replays committed outbox rows.
-type NativeOutboxPage struct {
-	Records []NativeOutboxRecord `json:"records"`
-}
+type NativeOutboxPage = api.NativeOutboxPage
 
 // NativeOutboxRecord is one outbox row. Payload matches the API record.
-type NativeOutboxRecord struct {
-	LedgerSeq int64           `json:"ledgerSeq"`
-	Kind      string          `json:"kind"`
-	Payload   json.RawMessage `json:"payload"`
-}
+type NativeOutboxRecord = api.NativeOutboxRecord
 
 // CreateNativeTask posts a native task.
 func (c *Client) CreateNativeTask(ctx context.Context, factoryUID string, req NativeTaskRequest) (NativeTask, error) {
