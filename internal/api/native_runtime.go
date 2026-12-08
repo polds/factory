@@ -290,107 +290,38 @@ type NativeBlockerDTO struct {
 }
 
 func (h *handler) handleOpenNativeTree(w http.ResponseWriter, r *http.Request) {
-	rt, ok := h.nativeRuntime(w)
-	if !ok {
-		return
-	}
-	var req NativeTreeRequest
-	if !decodeNative(w, r, &req) {
-		return
-	}
-	opened, err := rt.OpenNativeTree(r.Context(), r.PathValue("uid"), r.PathValue("invocationID"), req)
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, opened)
+	decodeNativeCall(h, w, r, h.nativeRuntime, http.StatusOK, NativeRuntime.OpenNativeTree, "uid", "invocationID")
 }
 
 func (h *handler) handleDelegateNative(w http.ResponseWriter, r *http.Request) {
-	rt, ok := h.nativeRuntime(w)
-	if !ok {
-		return
-	}
-	var req NativeDelegateRequest
-	if !decodeNative(w, r, &req) {
-		return
-	}
-	out, err := rt.DelegateNative(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), req)
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
+	decodeNativeCall(h, w, r, h.nativeRuntime, http.StatusOK, NativeRuntime.DelegateNative, "uid", "taskID")
 }
 
 func (h *handler) handleActivateNative(w http.ResponseWriter, r *http.Request) {
-	rt, ok := h.nativeRuntime(w)
-	if !ok {
-		return
-	}
-	var req NativeActivateRequest
-	if !decodeNative(w, r, &req) {
-		return
-	}
-	out, err := rt.ActivateNative(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), req)
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
+	decodeNativeCall(h, w, r, h.nativeRuntime, http.StatusOK, NativeRuntime.ActivateNative, "uid", "taskID")
 }
 
 func (h *handler) handleParkNative(w http.ResponseWriter, r *http.Request) {
-	rt, ok := h.nativeRuntime(w)
-	if !ok {
-		return
-	}
-	var req NativeParkRequest
-	if !decodeNative(w, r, &req) {
-		return
-	}
-	out, err := rt.ParkNative(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), req)
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
+	decodeNativeCall(h, w, r, h.nativeRuntime, http.StatusOK, NativeRuntime.ParkNative, "uid", "taskID")
 }
 
 func (h *handler) handleWakeNativeRun(w http.ResponseWriter, r *http.Request) {
-	rt, ok := h.nativeRuntime(w)
-	if !ok {
-		return
-	}
-	var req NativeWakeRunRequest
-	if !decodeNative(w, r, &req) {
-		return
-	}
-	out, err := rt.WakeNativeRun(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), req)
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
+	decodeNativeCall(h, w, r, h.nativeRuntime, http.StatusOK, NativeRuntime.WakeNativeRun, "uid", "taskID")
 }
 
 func (h *handler) handleJoinNative(w http.ResponseWriter, r *http.Request) {
-	rt, ok := h.nativeRuntime(w)
-	if !ok {
-		return
-	}
-	if !rejectNativeBody(w, r) {
-		return
-	}
+	callNative(h, w, r, h.nativeRuntime, rejectNativeBody, http.StatusOK, h.joinNative)
+}
+
+func (h *handler) joinNative(rt NativeRuntime, r *http.Request) (NativeJoinResult, error) {
 	out, err := rt.JoinNative(r.Context(), r.PathValue("uid"), r.PathValue("taskID"))
 	if err != nil {
-		h.writeNativeErr(w, err)
-		return
+		return out, err
 	}
 	if out.Unresolved == nil {
 		out.Unresolved = []string{}
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 func (h *handler) handleCancelNativeSubtree(w http.ResponseWriter, r *http.Request) {
@@ -402,109 +333,46 @@ func (h *handler) handlePauseNativeSubtree(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *handler) finishSubtree(w http.ResponseWriter, r *http.Request, pause bool) {
-	rt, ok := h.nativeRuntime(w)
-	if !ok {
-		return
-	}
-	if !rejectNativeBody(w, r) {
-		return
-	}
+	callNative(h, w, r, h.nativeRuntime, rejectNativeBody, http.StatusOK, func(rt NativeRuntime, req *http.Request) (NativeSubtreeResult, error) {
+		return h.nativeSubtree(rt, req, pause)
+	})
+}
+
+func (h *handler) nativeSubtree(rt NativeRuntime, r *http.Request, pause bool) (NativeSubtreeResult, error) {
 	out, err := rt.CancelNativeSubtree(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), pause)
 	if err != nil {
-		h.writeNativeErr(w, err)
-		return
+		return out, err
 	}
 	if out.Descendants == nil {
 		out.Descendants = []string{}
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 func (h *handler) handleBoardResumeNative(w http.ResponseWriter, r *http.Request) {
-	rt, ok := h.nativeRuntime(w)
-	if !ok {
-		return
-	}
-	var req NativeActivateRequest
-	if !decodeNative(w, r, &req) {
-		return
-	}
-	out, err := rt.BoardResumeNative(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), req)
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
+	decodeNativeCall(h, w, r, h.nativeRuntime, http.StatusOK, NativeRuntime.BoardResumeNative, "uid", "taskID")
 }
 
 func (h *handler) handleCompleteNative(w http.ResponseWriter, r *http.Request) {
-	rt, ok := h.nativeRuntime(w)
-	if !ok {
-		return
-	}
-	var req struct {
-		Failed bool `json:"failed"`
-	}
-	if !decodeNative(w, r, &req) {
-		return
-	}
-	out, err := rt.CompleteNative(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), req.Failed)
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
+	decodeNativeCall(h, w, r, h.nativeRuntime, http.StatusOK, h.completeNative, "uid", "taskID")
+}
+
+func (h *handler) completeNative(rt NativeRuntime, ctx context.Context, uid, taskID string, req struct {
+	Failed bool `json:"failed"`
+}) (NativeActivation, error) {
+	return rt.CompleteNative(ctx, uid, taskID, req.Failed)
 }
 
 func (h *handler) handleReserveNative(w http.ResponseWriter, r *http.Request) {
-	rt, ok := h.nativeRuntime(w)
-	if !ok {
-		return
-	}
-	var req NativeReserveRequest
-	if !decodeNative(w, r, &req) {
-		return
-	}
-	out, err := rt.ReserveNative(r.Context(), r.PathValue("uid"), r.PathValue("invocationID"), req)
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
+	decodeNativeCall(h, w, r, h.nativeRuntime, http.StatusOK, NativeRuntime.ReserveNative, "uid", "invocationID")
 }
 
 func (h *handler) handleSettleNative(w http.ResponseWriter, r *http.Request) {
-	rt, ok := h.nativeRuntime(w)
-	if !ok {
-		return
-	}
-	var req NativeSettleRequest
-	if !decodeNative(w, r, &req) {
-		return
-	}
-	out, err := rt.SettleNative(r.Context(), r.PathValue("uid"), r.PathValue("invocationID"), req)
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
+	decodeNativeCall(h, w, r, h.nativeRuntime, http.StatusOK, NativeRuntime.SettleNative, "uid", "invocationID")
 }
 
 func (h *handler) handleAdmitNative(w http.ResponseWriter, r *http.Request) {
-	rt, ok := h.nativeRuntime(w)
-	if !ok {
-		return
-	}
-	var req NativeAdmitRequest
-	if !decodeNative(w, r, &req) {
-		return
-	}
-	out, err := rt.AdmitNative(r.Context(), r.PathValue("uid"), r.PathValue("invocationID"), req)
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
+	decodeNativeCall(h, w, r, h.nativeRuntime, http.StatusOK, NativeRuntime.AdmitNative, "uid", "invocationID")
 }
 
 func (h *handler) handleAuthorizeNativeCeiling(w http.ResponseWriter, r *http.Request) {
@@ -525,19 +393,18 @@ func (h *handler) handleAuthorizeNativeCeiling(w http.ResponseWriter, r *http.Re
 }
 
 func (h *handler) handleListNativeTrees(w http.ResponseWriter, r *http.Request) {
-	rt, ok := h.nativeRuntime(w)
-	if !ok {
-		return
-	}
+	callNative(h, w, r, h.nativeRuntime, nil, http.StatusOK, h.listNativeTrees)
+}
+
+func (h *handler) listNativeTrees(rt NativeRuntime, r *http.Request) ([]NativeTreeView, error) {
 	out, err := rt.ListNativeTrees(r.Context(), r.PathValue("uid"))
 	if err != nil {
-		h.writeNativeErr(w, err)
-		return
+		return out, err
 	}
 	if out == nil {
 		out = []NativeTreeView{}
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 func (h *handler) nativeRuntime(w http.ResponseWriter) (NativeRuntime, bool) {

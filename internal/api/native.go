@@ -192,6 +192,45 @@ func (h *handler) nativeBackend(w http.ResponseWriter) (NativeBackend, bool) {
 	return nb, true
 }
 
+// decodeNativeCall checks the backend, decodes the body into Req, then calls method.
+// p1 and p2 are path names, read in that order after the body is accepted.
+// The backend check runs before the body is read.
+func decodeNativeCall[B, Req, Out any](h *handler, w http.ResponseWriter, r *http.Request, backend func(http.ResponseWriter) (B, bool), status int, method func(B, context.Context, string, string, Req) (Out, error), p1, p2 string) {
+	b, ok := backend(w)
+	if !ok {
+		return
+	}
+	var req Req
+	if !decodeNative(w, r, &req) {
+		return
+	}
+	out, err := method(b, r.Context(), r.PathValue(p1), r.PathValue(p2), req)
+	if err != nil {
+		h.writeNativeErr(w, err)
+		return
+	}
+	writeJSON(w, status, out)
+}
+
+// callNative checks the backend, optionally rejects a body, then calls method and writes the result.
+// guard is rejectNativeBody, or nil when the handler reads no body. The backend check runs first.
+// Path values and nil-slice normalization stay in method, which runs only after guard accepts.
+func callNative[B, Out any](h *handler, w http.ResponseWriter, r *http.Request, backend func(http.ResponseWriter) (B, bool), guard func(http.ResponseWriter, *http.Request) bool, status int, method func(B, *http.Request) (Out, error)) {
+	b, ok := backend(w)
+	if !ok {
+		return
+	}
+	if guard != nil && !guard(w, r) {
+		return
+	}
+	out, err := method(b, r)
+	if err != nil {
+		h.writeNativeErr(w, err)
+		return
+	}
+	writeJSON(w, status, out)
+}
+
 func (h *handler) handleCreateNativeTask(w http.ResponseWriter, r *http.Request) {
 	nb, ok := h.nativeBackend(w)
 	if !ok {
@@ -210,50 +249,19 @@ func (h *handler) handleCreateNativeTask(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *handler) handleGetNativeTask(w http.ResponseWriter, r *http.Request) {
-	nb, ok := h.nativeBackend(w)
-	if !ok {
-		return
-	}
-	task, err := nb.GetNativeTask(r.Context(), r.PathValue("uid"), r.PathValue("taskID"))
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, task)
+	callNative(h, w, r, h.nativeBackend, nil, http.StatusOK, h.getNativeTask)
+}
+
+func (h *handler) getNativeTask(nb NativeBackend, r *http.Request) (NativeTask, error) {
+	return nb.GetNativeTask(r.Context(), r.PathValue("uid"), r.PathValue("taskID"))
 }
 
 func (h *handler) handleCommentNativeTask(w http.ResponseWriter, r *http.Request) {
-	nb, ok := h.nativeBackend(w)
-	if !ok {
-		return
-	}
-	var req NativeCommentRequest
-	if !decodeNative(w, r, &req) {
-		return
-	}
-	result, err := nb.CommentNativeTask(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), req)
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, result)
+	decodeNativeCall(h, w, r, h.nativeBackend, http.StatusCreated, NativeBackend.CommentNativeTask, "uid", "taskID")
 }
 
 func (h *handler) handleAssignNativeTask(w http.ResponseWriter, r *http.Request) {
-	nb, ok := h.nativeBackend(w)
-	if !ok {
-		return
-	}
-	var req NativeAssignRequest
-	if !decodeNative(w, r, &req) {
-		return
-	}
-	result, err := nb.AssignNativeTask(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), req)
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
+	decodeNativeCall(h, w, r, h.nativeBackend, http.StatusOK, NativeBackend.AssignNativeTask, "uid", "taskID")
 }
 
 func (h *handler) handleReadNativeInbox(w http.ResponseWriter, r *http.Request) {
@@ -278,96 +286,53 @@ func (h *handler) handleReadNativeInbox(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *handler) handleApplyNativeMessage(w http.ResponseWriter, r *http.Request) {
-	nb, ok := h.nativeBackend(w)
-	if !ok {
-		return
-	}
-	if !rejectNativeBody(w, r) {
-		return
-	}
-	result, err := nb.ApplyNativeMessage(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), r.PathValue("messageID"))
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
+	callNative(h, w, r, h.nativeBackend, rejectNativeBody, http.StatusOK, h.applyNativeMessage)
+}
+
+func (h *handler) applyNativeMessage(nb NativeBackend, r *http.Request) (NativeApplyResult, error) {
+	return nb.ApplyNativeMessage(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), r.PathValue("messageID"))
 }
 
 func (h *handler) handleAckNativeDelivery(w http.ResponseWriter, r *http.Request) {
-	nb, ok := h.nativeBackend(w)
-	if !ok {
-		return
-	}
-	if !rejectNativeBody(w, r) {
-		return
-	}
-	result, err := nb.AckNativeDelivery(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), r.PathValue("deliveryID"))
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
+	callNative(h, w, r, h.nativeBackend, rejectNativeBody, http.StatusOK, h.ackNativeDelivery)
+}
+
+func (h *handler) ackNativeDelivery(nb NativeBackend, r *http.Request) (NativeAckResult, error) {
+	return nb.AckNativeDelivery(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), r.PathValue("deliveryID"))
 }
 
 func (h *handler) handleRedeliverNativeMessage(w http.ResponseWriter, r *http.Request) {
-	nb, ok := h.nativeBackend(w)
-	if !ok {
-		return
-	}
-	if !rejectNativeBody(w, r) {
-		return
-	}
-	result, err := nb.RedeliverNativeMessage(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), r.PathValue("messageID"))
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, result)
+	callNative(h, w, r, h.nativeBackend, rejectNativeBody, http.StatusCreated, h.redeliverNativeMessage)
+}
+
+func (h *handler) redeliverNativeMessage(nb NativeBackend, r *http.Request) (NativeRedelivery, error) {
+	return nb.RedeliverNativeMessage(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), r.PathValue("messageID"))
 }
 
 func (h *handler) handleClaimNativeInbox(w http.ResponseWriter, r *http.Request) {
-	nb, ok := h.nativeBackend(w)
-	if !ok {
-		return
-	}
-	var req struct {
-		Holder string `json:"holder"`
-	}
-	if !decodeNative(w, r, &req) {
-		return
-	}
-	claim, err := nb.ClaimNativeInbox(r.Context(), r.PathValue("uid"), r.PathValue("taskID"), req.Holder)
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, claim)
+	decodeNativeCall(h, w, r, h.nativeBackend, http.StatusOK, h.claimNativeInbox, "uid", "taskID")
+}
+
+func (h *handler) claimNativeInbox(nb NativeBackend, ctx context.Context, uid, taskID string, req struct {
+	Holder string `json:"holder"`
+}) (NativeClaim, error) {
+	return nb.ClaimNativeInbox(ctx, uid, taskID, req.Holder)
 }
 
 func (h *handler) handleGetNativeClaim(w http.ResponseWriter, r *http.Request) {
-	nb, ok := h.nativeBackend(w)
-	if !ok {
-		return
-	}
-	claim, err := nb.GetNativeClaim(r.Context(), r.PathValue("uid"), r.PathValue("taskID"))
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, claim)
+	callNative(h, w, r, h.nativeBackend, nil, http.StatusOK, h.getNativeClaim)
+}
+
+func (h *handler) getNativeClaim(nb NativeBackend, r *http.Request) (NativeClaim, error) {
+	return nb.GetNativeClaim(r.Context(), r.PathValue("uid"), r.PathValue("taskID"))
 }
 
 func (h *handler) handleGetNativeWake(w http.ResponseWriter, r *http.Request) {
-	nb, ok := h.nativeBackend(w)
-	if !ok {
-		return
-	}
-	wake, err := nb.GetNativeWake(r.Context(), r.PathValue("uid"), r.PathValue("taskID"))
-	if err != nil {
-		h.writeNativeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, wake)
+	callNative(h, w, r, h.nativeBackend, nil, http.StatusOK, h.getNativeWake)
+}
+
+func (h *handler) getNativeWake(nb NativeBackend, r *http.Request) (NativeWake, error) {
+	return nb.GetNativeWake(r.Context(), r.PathValue("uid"), r.PathValue("taskID"))
 }
 
 func (h *handler) handleReadNativeOutbox(w http.ResponseWriter, r *http.Request) {
