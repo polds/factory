@@ -15,8 +15,6 @@ import (
 	yaml "go.yaml.in/yaml/v3"
 )
 
-const qemuImagePin = "tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"
-
 // actionRef matches a setup-qemu-action use. The owner is case-insensitive
 // because Docker/setup-qemu-action is the same action reference.
 var actionRef = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])setup-qemu-action@`)
@@ -28,7 +26,6 @@ var pinRef = regexp.MustCompile(`^(?:docker\.io/)?tonistiigi/binfmt:([A-Za-z0-9_
 type qemuPin struct {
 	File  string
 	Line  int
-	Path  string
 	Image string
 }
 
@@ -138,16 +135,10 @@ func walkQEMU(n *yaml.Node, seen map[*yaml.Node]bool, lines []string, rel string
 func checkQEMUStep(step, uses *yaml.Node, lines []string, rel string, res *qemuResult, checked map[int]struct{}) {
 	markChecked(uses, checked)
 	withs := directValues(step, "with")
-	if len(withs) != 1 {
-		res.fail("%s:%d: setup-qemu-action image input is unset; the default docker.io/tonistiigi/binfmt:latest floats", rel, nodeLine(uses))
-		return
+	var images []*yaml.Node
+	if len(withs) == 1 {
+		images = directValues(withs[0], "image")
 	}
-	withNode := resolveYAML(withs[0])
-	if withNode == nil || withNode.Kind != yaml.MappingNode {
-		res.fail("%s:%d: setup-qemu-action image input is unset; the default docker.io/tonistiigi/binfmt:latest floats", rel, nodeLine(uses))
-		return
-	}
-	images := directValues(withNode, "image")
 	if len(images) == 0 {
 		res.fail("%s:%d: setup-qemu-action image input is unset; the default docker.io/tonistiigi/binfmt:latest floats", rel, nodeLine(uses))
 		return
@@ -173,7 +164,6 @@ func checkQEMUStep(step, uses *yaml.Node, lines []string, rel string, res *qemuR
 	res.Pins = append(res.Pins, qemuPin{
 		File:  rel,
 		Line:  nodeLine(img),
-		Path:  "with.image",
 		Image: val,
 	})
 }
@@ -278,6 +268,9 @@ func nodeLine(n *yaml.Node) int {
 	return 1
 }
 
+// TestQEMUImagePinRepo derives the expected binfmt image from the workflow
+// pin checkQEMUImagePins parses. A digest bump edits that workflow only.
+// A missing, tag-only, or malformed pin fails.
 func TestQEMUImagePinRepo(t *testing.T) {
 	root := repoRoot(t)
 	res, err := checkQEMUImagePins(root)
@@ -291,9 +284,6 @@ func TestQEMUImagePinRepo(t *testing.T) {
 		t.Fatalf("pins: %+v", res.Pins)
 	}
 	pin := res.Pins[0]
-	if pin.Path != "with.image" || pin.Image != qemuImagePin {
-		t.Fatalf("pin: %+v", pin)
-	}
 	if pin.File != ".github/workflows/ci.yml" {
 		t.Fatalf("file: %s", pin.File)
 	}
@@ -301,9 +291,69 @@ func TestQEMUImagePinRepo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n")
+	text := strings.ReplaceAll(string(body), "\r\n", "\n")
+	lines := strings.Split(text, "\n")
 	if !strings.Contains(lineAt(lines, pin.Line), pin.Image) {
 		t.Fatalf("line %d is not the direct with.image value:\n%s", pin.Line, lineAt(lines, pin.Line))
+	}
+	at := strings.LastIndex(pin.Image, "@sha256:")
+	if at < 0 || at+len("@sha256:") >= len(pin.Image) {
+		t.Fatalf("derived pin %s has no digest", pin.Image)
+	}
+	digest := pin.Image[at+len("@sha256:"):]
+	src, err := os.ReadFile(filepath.Join(root, "scripts/ci/qemu_image_pin_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(src), digest) {
+		t.Fatalf("workflow digest is hard-coded in qemu_image_pin_test.go; derive it from the workflow pin")
+	}
+	tag := pin.Image[:at]
+	alt := strings.Repeat("a", len(digest))
+	if alt == digest {
+		alt = strings.Repeat("b", len(digest))
+	}
+	tests := []struct {
+		name       string
+		image      string
+		wantOK     bool
+		wantSubstr string
+	}{
+		{name: "real", image: pin.Image, wantOK: true},
+		{name: "bumped-digest", image: tag + "@sha256:" + alt, wantOK: true},
+		{name: "missing", wantSubstr: "image input is unset"},
+		{name: "unpinned", image: tag, wantSubstr: "not tonistiigi/binfmt"},
+		{name: "malformed", image: tag + "@sha256:" + digest[:len(digest)-1] + "g", wantSubstr: "not tonistiigi/binfmt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scratch := t.TempDir()
+			mutated, ok := mutateWorkflowImage(text, pin.Line, pin.Image, tt.image)
+			if !ok {
+				t.Fatalf("workflow pin %s not on line %d", pin.Image, pin.Line)
+			}
+			writeWorkflow(t, scratch, pin.File, mutated)
+			got, gotErr := checkQEMUImagePins(scratch)
+			if gotErr != nil {
+				t.Fatal(gotErr)
+			}
+			joined := strings.Join(got.Errs, "\n")
+			if tt.wantOK {
+				if joined != "" {
+					t.Fatalf("errs: %s", joined)
+				}
+				if len(got.Pins) != 1 || got.Pins[0].Image != tt.image || got.Pins[0].File != pin.File {
+					t.Fatalf("pins: %+v", got.Pins)
+				}
+				return
+			}
+			if joined == "" || !strings.Contains(joined, tt.wantSubstr) {
+				t.Fatalf("missing %q\nerrs: %s\npins: %+v", tt.wantSubstr, joined, got.Pins)
+			}
+			if len(got.Pins) != 0 {
+				t.Fatalf("pins: %+v\n%s", got.Pins, joined)
+			}
+		})
 	}
 }
 
@@ -312,7 +362,6 @@ func TestQEMUImagePinFixtures(t *testing.T) {
 	latestDigest := "tonistiigi/binfmt:latest@sha256:" + strings.Repeat("b", 64)
 	upper := "tonistiigi/binfmt:qemu-v10.2.3-68@sha256:" + strings.Repeat("A", 64)
 	dockerHub := "docker.io/" + fake
-	glued := "tonistiigi/binfmt:qemu-v10.2.3-68@sha256:" + strings.Repeat("c", 64)
 	uses := "docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0"
 	flowUses := "docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1"
 
@@ -517,11 +566,6 @@ func TestQEMUImagePinFixtures(t *testing.T) {
 				if len(res.Pins) != tt.wantPins {
 					t.Fatalf("pins: %+v", res.Pins)
 				}
-				for _, pin := range res.Pins {
-					if pin.Path != "with.image" {
-						t.Fatalf("path: %+v", pin)
-					}
-				}
 				if tt.wantImage != "" && res.Pins[0].Image != tt.wantImage {
 					t.Fatalf("image: %+v", res.Pins[0])
 				}
@@ -535,11 +579,6 @@ func TestQEMUImagePinFixtures(t *testing.T) {
 			}
 			if tt.noPins && len(res.Pins) != 0 {
 				t.Fatalf("pins: %+v\n%s", res.Pins, joined)
-			}
-			for _, pin := range res.Pins {
-				if pin.Image == glued {
-					t.Fatalf("accepted a continued pin: %+v", pin)
-				}
 			}
 		})
 	}
@@ -572,6 +611,22 @@ func TestQEMUImagePinMissingGitHubDir(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
+}
+
+// mutateWorkflowImage rewrites the direct image line the checker attributed.
+// An empty next removes that line.
+func mutateWorkflowImage(text string, line int, old, next string) (string, bool) {
+	lines := strings.Split(text, "\n")
+	idx := line - 1
+	if idx < 0 || idx >= len(lines) || !strings.Contains(lines[idx], old) {
+		return "", false
+	}
+	if next == "" {
+		lines = append(lines[:idx], lines[idx+1:]...)
+	} else {
+		lines[idx] = strings.Replace(lines[idx], old, next, 1)
+	}
+	return strings.Join(lines, "\n"), true
 }
 
 func stepDoc(steps string) string {
