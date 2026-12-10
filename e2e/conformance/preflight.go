@@ -13,16 +13,11 @@ import (
 )
 
 const (
-	DreamingRepo  = "northstar-ai-labs/dreaming"
-	RefPrefix     = "factory/dreaming-454-"
-	DreamingPin   = "a18fbb6b0e29442872f09e704be996208d0e6e8d"
-	ModelID       = "nous/claude-sonnet-5.5"
-	ConfirmValue  = "factory-live"
-	CeilingCents  = int64(2500)
-	WMaxCents     = int64(250)
-	D6A           = "32bf972169c354d7f418e86178e43a24cdcfaf16"
-	D6B           = "85a4b843a7b7117e9f507ad1c0f6cef9b5d89686"
-	OutsideReport = "tobias-lindqvist"
+	fixtureRepo  = "example/primary"
+	RefPrefix    = "factory/draft-"
+	ConfirmValue = "factory-live"
+	D6A          = "32bf972169c354d7f418e86178e43a24cdcfaf16"
+	D6B          = "85a4b843a7b7117e9f507ad1c0f6cef9b5d89686"
 
 	checkSecrets   = "P1"
 	checkPin       = "P2"
@@ -118,13 +113,14 @@ type World struct {
 
 	Tests           map[string]string
 	EvidencePackage bool
-	// DBWired is the pin's test harness, present before Viktor's file exists.
+	// DBWired is the pin's test harness, present before the writer's file exists.
 	DBWired bool
 	// MutationOK means the goal names FACTORY_EVIDENCE_MUTATION and the path is relative.
 	MutationOK bool
 
-	Price      harness.SpendPrice
-	FallbackOK bool
+	Price        harness.SpendPrice
+	FallbackOK   bool
+	CallCapCents int64
 
 	ModelStatus int
 	ModelListed bool
@@ -223,7 +219,7 @@ func checkP3(w World) Row {
 		return Row{Check: checkApp, Detail: "installation permissions"}
 	}
 	if !w.SelectionCovers {
-		return Row{Check: checkApp, Detail: "selection misses dreaming"}
+		return Row{Check: checkApp, Detail: "selection misses the repo"}
 	}
 	return Row{Check: checkApp, Pass: true, Detail: fmt.Sprintf("slug %s installation %d", w.AppSlug, w.InstallationID)}
 }
@@ -326,8 +322,13 @@ func checkP8(w World) Row {
 	if !ok || cents == 0 {
 		return Row{Check: checkBudget, Detail: "W=0"}
 	}
-	if cents > WMaxCents {
-		return Row{Check: checkBudget, Detail: fmt.Sprintf("W=%d exceeds 250", cents)}
+	if w.CallCapCents < 1 {
+		return Row{Check: checkBudget, Detail: "spend cap is unset"}
+	}
+	// docs/16:186-190: the hard stop is budget.ceilingCents. The invocation
+	// ceiling may be lower. There is no separate per-call constant.
+	if cents > w.CallCapCents {
+		return Row{Check: checkBudget, Detail: fmt.Sprintf("W=%d exceeds cap", cents)}
 	}
 	inRate, outRate, inModel, outModel := ratePeaks(w.Price)
 	return Row{Check: checkBudget, Pass: true, Detail: fmt.Sprintf(
@@ -373,7 +374,7 @@ func checkP10(w World) Row {
 			return Row{Check: checkPublish, Detail: "purpose " + purpose}
 		}
 	}
-	return Row{Check: checkPublish, Pass: true, Detail: "draft repo dreaming purpose work"}
+	return Row{Check: checkPublish, Pass: true, Detail: "draft repo purpose work"}
 }
 
 func checkP11(w World) Row {
@@ -389,7 +390,7 @@ func checkP11(w World) Row {
 	if !strings.Contains(w.Workflow, "if: cancelled()") {
 		return Row{Check: checkKill, Detail: "missing cleanup step"}
 	}
-	return Row{Check: checkKill, Pass: true, Detail: "concurrency dreaming-live cancel cleanup present"}
+	return Row{Check: checkKill, Pass: true, Detail: "concurrency conformance-live cancel cleanup present"}
 }
 
 func checkP12(w World) Row {
@@ -412,7 +413,7 @@ func checkP12(w World) Row {
 	default:
 		return Row{Check: checkGuards, Detail: "TestPublisherRouteAllowlist absent"}
 	}
-	return Row{Check: checkGuards, Pass: true, Detail: "confirm dreaming-live-454 allowlist passed"}
+	return Row{Check: checkGuards, Pass: true, Detail: "confirm factory-live allowlist passed"}
 }
 
 func checkP13(w World) Row {
@@ -449,42 +450,65 @@ func checkP14(w World) Row {
 	if w.DraftRows != 0 {
 		return Row{Check: checkPrior, Detail: "draft_publication row"}
 	}
-	return Row{Check: checkPrior, Pass: true, Detail: "no factory/dreaming-454 ref or pull"}
+	return Row{Check: checkPrior, Pass: true, Detail: "no matching ref or pull"}
 }
 
 func frozenTree(tree *definition.NativeTree) (string, bool) {
 	if tree == nil {
 		return "tree missing", false
 	}
+	if strings.TrimSpace(tree.Implementer) == "" || strings.TrimSpace(tree.Reviewer) == "" {
+		return "implementer or reviewer", false
+	}
 	byName := map[string]definition.NativePersona{}
 	var root definition.NativePersona
-	var haveRoot bool
+	var roots int
 	for _, persona := range tree.Personas {
 		byName[persona.Name] = persona
-		if persona.Name == "nils-aaberg" {
+		if persona.ReportsTo == "" {
 			root = persona
-			haveRoot = true
+			roots++
 		}
 	}
-	if !haveRoot {
+	if roots != 1 {
 		return "root missing", false
 	}
-	if root.ReportsTo != "" || len(root.SpawnableBy) != 0 {
+	if len(root.SpawnableBy) != 0 {
 		return "frozen root reports_to=" + root.ReportsTo, false
 	}
-	if root.SourceReportsTo != OutsideReport {
+	if root.SourceReportsTo == "" || byName[root.SourceReportsTo].Name != "" {
 		return "source reports_to", false
 	}
-	if byName["beatriz-salgado"].ReportsTo != "nils-aaberg" || byName["viktor-halas"].ReportsTo != "beatriz-salgado" || byName["oskar-lindgren"].ReportsTo != "nils-aaberg" {
-		return "seat reports_to", false
+	if _, ok := byName[tree.Implementer]; !ok {
+		return "implementer or reviewer", false
 	}
-	names := []string{"nils-aaberg", "beatriz-salgado", "viktor-halas", "oskar-lindgren"}
-	ancestors := map[string][]string{
-		"beatriz-salgado": {"nils-aaberg"},
-		"viktor-halas":    {"beatriz-salgado", "nils-aaberg"},
-		"oskar-lindgren":  {"nils-aaberg"},
+	if _, ok := byName[tree.Reviewer]; !ok {
+		return "implementer or reviewer", false
+	}
+	ancestors := map[string][]string{}
+	for _, persona := range tree.Personas {
+		var chain []string
+		cur := persona.ReportsTo
+		seen := map[string]bool{}
+		for cur != "" {
+			if seen[cur] {
+				return "seat reports_to", false
+			}
+			seen[cur] = true
+			chain = append(chain, cur)
+			cur = byName[cur].ReportsTo
+		}
+		ancestors[persona.Name] = chain
 	}
 	var edges []string
+	var want []string
+	names := make([]string, 0, len(tree.Personas))
+	for _, persona := range tree.Personas {
+		names = append(names, persona.Name)
+		if persona.ReportsTo != "" && byName[persona.ReportsTo].Name != "" {
+			want = append(want, persona.ReportsTo+"->"+persona.Name)
+		}
+	}
 	for _, delegator := range names {
 		for _, target := range names {
 			if definition.AllowDelegate(byName[target], delegator, ancestors[target], tree.AllowAncestorShortcut) == nil {
@@ -493,7 +517,7 @@ func frozenTree(tree *definition.NativeTree) (string, bool) {
 		}
 	}
 	sort.Strings(edges)
-	want := []string{"beatriz-salgado->viktor-halas", "nils-aaberg->beatriz-salgado", "nils-aaberg->oskar-lindgren"}
+	sort.Strings(want)
 	if len(edges) != len(want) {
 		return fmt.Sprintf("edges %d", len(edges)), false
 	}
@@ -503,10 +527,10 @@ func frozenTree(tree *definition.NativeTree) (string, bool) {
 		}
 	}
 	checked, err := definition.ValidateNativeTree(*tree)
-	if err != nil || checked.Depth["viktor-halas"] != 2 || checked.Depth["oskar-lindgren"] != 1 {
+	if err != nil || checked.Depth[tree.Implementer] < 1 || checked.Depth[tree.Reviewer] < 1 {
 		return "implementer or reviewer", false
 	}
-	return "frozen root empty source tobias-lindqvist edges 3", true
+	return fmt.Sprintf("frozen root empty source outside edges %d", len(edges)), true
 }
 
 func requiredCommits(w World) []string {

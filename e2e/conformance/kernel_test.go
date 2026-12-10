@@ -60,8 +60,16 @@ func TestDriverKernelAncestors(t *testing.T) {
 		}
 		chats++
 		w.Header().Set("x-litellm-response-cost", "0.01")
-		if chats > 1 {
+		reqBody, _ := io.ReadAll(r.Body)
+		fresh := strings.Contains(string(reqBody), "FACTORY_EVIDENCE_MUTATION") && !strings.Contains(string(reqBody), "tool_call")
+		if !fresh {
 			_, _ = io.WriteString(w, `{"model":"`+ModelID+`","choices":[{"message":{"role":"assistant","content":"done"}}]}`)
+			return
+		}
+		if chats > 1 {
+			commit := "set -e\nif [ ! -f oracle/tenant_test.go ]; then\ncat > oracle/tenant_test.go << 'EOF'\npackage oracle\nimport \"testing\"\nfunc TestTenantIsolation(t *testing.T) {\n  if tenant() != \"factoryEvidencePass\" { t.Fatal(\"tenant\") }\n}\nfunc tenant() string { return \"factoryEvidencePass\" }\nEOF\ngit add oracle/tenant_test.go\ngit -c user.email=factory@example.com -c user.name=factory -c commit.gpgsign=false commit -m tenant\nfi\n"
+			args, _ := json.Marshal(map[string]string{"command": commit})
+			_, _ = fmt.Fprintf(w, `{"model":"%s","choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":%s}}]}}]}`, ModelID, strconvQuote(string(args)))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -159,11 +167,15 @@ func TestDriverKernelAncestors(t *testing.T) {
 		"FACTORY_EVIDENCE_PACKAGE=oracle",
 		"FACTORY_EVIDENCE_MUTATION=oracle/tenant_test.go",
 		"FACTORY_PRIMARY_NAME=pipe",
-		"FACTORY_ROLE_SOURCE_REPO=" + DreamingRepo,
-		"DREAMING_PIN=" + pin,
-		"FACTORY_PUBLISH_DRAFT_REPO=" + DreamingRepo,
+		"FACTORY_ROLE_SOURCE_REPO=" + "northstar-ai-labs/dreaming",
+		"ROLE_PIN=" + pin,
+		"FACTORY_PUBLISH_DRAFT_REPO=" + "northstar-ai-labs/dreaming",
 		"FACTORY_REF_PREFIX=" + RefPrefix,
 		"FACTORY_ISSUE_KEY=dreaming#454",
+		"PRIMARY_CEILING_CENTS=2500",
+		"SECOND_CEILING_CENTS=900",
+		"FACTORY_REQUEST_CEILING_CENTS=2500",
+		"FACTORY_SECOND_REQUEST_CEILING_CENTS=900",
 		"FACTORY_DEFINITION=" + primary,
 		"FACTORY_SECOND_DEFINITION=" + second,
 		"FACTORY_SECOND_ROLE_SOURCE=" + dir,
@@ -244,8 +256,18 @@ func TestDriverKernelAncestors(t *testing.T) {
 	if err != nil || !strings.Contains(string(swept), strings.TrimSpace(string(survivor))) {
 		t.Fatalf("sweep did not kill %s: %v %q", survivor, err, swept)
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "manifest.json")); err != nil {
+	foundManifest := false
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if _, err := os.Stat(filepath.Join(outDir, entry.Name(), "manifest.json")); err == nil {
+			foundManifest = true
+		}
+	}
+	if !foundManifest {
+		t.Fatal("chain artifact is missing")
 	}
 }
 

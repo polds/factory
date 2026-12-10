@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/polds/factory/internal/artifacts"
+	"github.com/polds/factory/internal/definition"
 	"github.com/polds/factory/internal/server"
 	"github.com/polds/factory/internal/store"
 )
@@ -82,14 +83,16 @@ func rehearse(t *testing.T, mode string) {
 	}
 	git := newChainGitHub(t)
 	boot := bootChain(t, string(price), model.URL, git.srv.URL, key)
-	ceiling := CeilingCents
+	request := boot.ceiling
 	if mode == "tiny" {
-		ceiling = 1
+		request = 1
 	}
 	before := calls
 	result, err := RunChain(ctx, ChainInput{
 		Server: boot.srv, Store: boot.st, DSN: boot.dsn, BaseURL: boot.base, ModelURL: model.URL,
-		Price: string(price), Tree: tree, RoleDir: dir, Ceiling: ceiling, Mode: mode,
+		Price: string(price), Tree: tree, RoleDir: dir,
+		Ceiling: request, DefinitionCeiling: boot.ceiling, Mode: mode,
+		Model: ModelID, Title: "tenant isolation", Goal: rehearsalGoal,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +108,7 @@ func rehearse(t *testing.T, mode string) {
 		if calls-before < 1 {
 			t.Fatal("model was not called")
 		}
-		if result.Spent <= 0 || result.Spent > CeilingCents {
+		if result.Spent <= 0 || result.Spent > boot.ceiling {
 			t.Fatalf("spent %d", result.Spent)
 		}
 		if git.pulls() != 1 || !git.draft() {
@@ -129,10 +132,11 @@ func rehearse(t *testing.T, mode string) {
 }
 
 type chainBoot struct {
-	srv  *server.Server
-	st   *store.Store
-	base string
-	dsn  string
+	srv     *server.Server
+	st      *store.Store
+	base    string
+	dsn     string
+	ceiling int64
 }
 
 func bootChain(t *testing.T, price, modelURL, gitURL string, key *rsa.PrivateKey) chainBoot {
@@ -195,7 +199,11 @@ func bootChain(t *testing.T, price, modelURL, gitURL string, key *rsa.PrivateKey
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	return chainBoot{srv: srv, st: st, base: ts.URL, dsn: dsn}
+	loaded, diags := definition.LoadDir(def)
+	if loaded == nil || loaded.Factory.Budget == nil || loaded.Factory.Budget.CeilingCents < 1 {
+		t.Fatalf("definition ceiling: %+v", diags)
+	}
+	return chainBoot{srv: srv, st: st, base: ts.URL, dsn: dsn, ceiling: loaded.Factory.Budget.CeilingCents}
 }
 
 func baseDSN(t *testing.T, dsn string) string {
@@ -245,10 +253,10 @@ roleSource:
     files: [AGENTS.md, HEARTBEAT.md, SOUL.md, TOOLS.md]
 native:
   limits: { maxDepth: 2, absoluteMaxDepth: 8 }
-  root: nils-aaberg
-  implementer: viktor-halas
-  reviewer: oskar-lindgren
-  seats: [nils-aaberg, beatriz-salgado, viktor-halas, oskar-lindgren]
+  root: lead
+  implementer: worker
+  reviewer: checker
+  seats: [lead, manager, worker, checker]
 budget:
   ceilingCents: 2500
 evidence:
@@ -258,8 +266,8 @@ publish:
   enabled: true
   repo: { codeForge: GITHUB, owner: northstar-ai-labs, name: dreaming }
   issueKey: dreaming#454
-  refPrefix: factory/dreaming-454-
-  title: "Factory: DB-backed tenant-isolation tests (#454)"
+  refPrefix: factory/draft-a-
+  title: "Factory draft"
 inference:
   rates:
     prompt_byte_cap: 400000
@@ -273,7 +281,7 @@ inference:
         input_cost_per_token: "0.000003"
         output_cost_per_token: "0.000015"
 agentDefaults:
-  model: auto
+  model: "nous/claude-sonnet-5.5"
   runner: local
   pool: standard
 pipeline:
@@ -296,8 +304,11 @@ platform:
   os: linux
   arch: x86_64
 `)
+	mustFile(t, filepath.Join(root, "goal.md"), "Write the tenant test.\nFACTORY_EVIDENCE_MUTATION names the file.\nThe marker is factoryEvidencePass.\n")
 	return root
 }
+
+const rehearsalGoal = "Write the tenant test.\nFACTORY_EVIDENCE_MUTATION names the file.\nThe marker is factoryEvidencePass.\n"
 
 func mustFile(t *testing.T, path, body string) {
 	t.Helper()
@@ -319,6 +330,8 @@ type chainGitHub struct {
 	isDraft       bool
 	headRef       string
 	headSHA       string
+	titles        []string
+	repos         []string
 	mismatch      bool
 	perms         map[string]string
 	responsePerms map[string]string
@@ -333,12 +346,19 @@ func newChainGitHub(t *testing.T) *chainGitHub {
 	}
 	gitCmd(t, project, "init", "--bare", "-b", "main", repo)
 	gitCmd(t, repo, "config", "http.receivepack", "true")
+	widget := filepath.Join(project, "example", "widget.git")
+	if err := os.MkdirAll(filepath.Dir(widget), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, project, "init", "--bare", "-b", "main", widget)
+	gitCmd(t, widget, "config", "http.receivepack", "true")
 	seed := t.TempDir()
 	gitCmd(t, seed, "init", "-b", "main")
 	gitCmd(t, seed, "config", "user.email", "dreaming@example.com")
 	gitCmd(t, seed, "config", "user.name", "dreaming")
 	gitCmd(t, seed, "commit", "--allow-empty", "-m", "main")
 	gitCmd(t, seed, "push", repo, "HEAD:refs/heads/main")
+	gitCmd(t, seed, "push", widget, "HEAD:refs/heads/main")
 	fake := &chainGitHub{project: project}
 	fake.srv = httptest.NewServer(http.HandlerFunc(fake.serve))
 	t.Cleanup(fake.srv.Close)
@@ -351,10 +371,10 @@ func (f *chainGitHub) pulls() int {
 	return f.opened
 }
 
-func (f *chainGitHub) head() string {
+func (f *chainGitHub) published() (titles, repos []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.headSHA
+	return append([]string{}, f.titles...), append([]string{}, f.repos...)
 }
 
 func (f *chainGitHub) draft() bool {
@@ -367,7 +387,7 @@ func (f *chainGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	buf, _ := io.ReadAll(r.Body)
 	r.Body = io.NopCloser(bytes.NewReader(buf))
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/repos/northstar-ai-labs/dreaming/installation":
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/installation"):
 		_, _ = io.WriteString(w, `{"id":7,"app_slug":"m6-live","repository_selection":"selected","permissions":{"contents":"write","pull_requests":"write","metadata":"read"}}`)
 	case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/access_tokens"):
 		var asked struct {
@@ -384,7 +404,7 @@ func (f *chainGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		perms, _ := json.Marshal(granted)
 		_, _ = fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"permissions":%s,"repositories":[{"name":"dreaming"}]}`, chainToken, time.Now().Add(time.Hour).UTC().Format(time.RFC3339), perms)
-	case r.Method == http.MethodGet && r.URL.Path == "/repos/northstar-ai-labs/dreaming/pulls":
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls"):
 		if r.URL.Query().Get("state") != "all" {
 			http.Error(w, "query", http.StatusBadRequest)
 			return
@@ -397,22 +417,26 @@ func (f *chainGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = fmt.Fprintf(w, `[{"number":9,"html_url":"https://github.com/northstar-ai-labs/dreaming/pull/9","draft":true,"state":"open","head":{"ref":%q,"sha":%q}}]`, ref, sha)
-	case r.Method == http.MethodPost && r.URL.Path == "/repos/northstar-ai-labs/dreaming/pulls":
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pulls"):
 		var body struct {
 			Head  string `json:"head"`
 			Draft bool   `json:"draft"`
+			Title string `json:"title"`
 		}
 		_ = json.Unmarshal(buf, &body)
-		sha := revParse(filepath.Join(f.project, "northstar-ai-labs", "dreaming.git"), "refs/heads/"+body.Head)
+		repoPath := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"), "/pulls")
+		sha := revParse(filepath.Join(f.project, repoPath+".git"), "refs/heads/"+body.Head)
 		f.mu.Lock()
 		f.opened++
 		f.isDraft = body.Draft
 		f.headRef = body.Head
 		f.headSHA = sha
+		f.titles = append(f.titles, body.Title)
+		f.repos = append(f.repos, repoPath)
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"number":9,"html_url":"https://github.com/northstar-ai-labs/dreaming/pull/9","draft":true,"state":"open","head":{"ref":%q,"sha":%q}}`, body.Head, sha)
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/northstar-ai-labs/dreaming/pulls/"):
+	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/pulls/"):
 		f.mu.Lock()
 		ref, sha, bad := f.headRef, f.headSHA, f.mismatch
 		f.mu.Unlock()
@@ -420,15 +444,17 @@ func (f *chainGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			sha = strings.Repeat("c", 40)
 		}
 		_, _ = fmt.Fprintf(w, `{"number":9,"html_url":"https://github.com/northstar-ai-labs/dreaming/pull/9","draft":true,"state":"open","head":{"ref":%q,"sha":%q}}`, ref, sha)
-	case r.Method == http.MethodGet && r.URL.Path == "/repos/northstar-ai-labs/dreaming/issues/454":
-		_, _ = io.WriteString(w, `{"number":454,"state":"open","title":"DB-backed tenant isolation"}`)
+	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/issues/"):
+		_, _ = io.WriteString(w, `{"number":1,"state":"open","title":"open"}`)
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/northstar-ai-labs/dreaming":
+		_, _ = io.WriteString(w, `{"default_branch":"main"}`)
+	case r.Method == http.MethodGet && r.URL.Path == "/repos/example/widget":
 		_, _ = io.WriteString(w, `{"default_branch":"main"}`)
 	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/commits/"):
 		_, _ = io.WriteString(w, `{"sha":"ok"}`)
 	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/compare/"):
 		_, _ = io.WriteString(w, `{"status":"ahead"}`)
-	case strings.Contains(r.URL.Path, "/northstar-ai-labs/dreaming.git/"):
+	case strings.Contains(r.URL.Path, ".git/"):
 		if !chainGitAuth(r) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusUnauthorized)
@@ -555,7 +581,9 @@ func TestOpenDraftMismatchIsFailed(t *testing.T) {
 	boot := bootChain(t, string(price), model.URL, git.srv.URL, key)
 	result, err := RunChain(ctx, ChainInput{
 		Server: boot.srv, Store: boot.st, DSN: boot.dsn, BaseURL: boot.base, ModelURL: model.URL,
-		Price: string(price), Tree: tree, RoleDir: dir, Ceiling: CeilingCents, Mode: "good",
+		Price: string(price), Tree: tree, RoleDir: dir,
+		Ceiling: boot.ceiling, DefinitionCeiling: boot.ceiling, Mode: "good",
+		Model: ModelID, Title: "tenant isolation", Goal: rehearsalGoal,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -607,7 +635,9 @@ func rehearseSkip(t *testing.T) {
 	boot := bootChain(t, string(price), model.URL, git.srv.URL, key)
 	result, err := RunChain(ctx, ChainInput{
 		Server: boot.srv, Store: boot.st, DSN: boot.dsn, BaseURL: boot.base, ModelURL: model.URL,
-		Price: string(price), Tree: tree, RoleDir: dir, Ceiling: CeilingCents, Mode: "cancel", SkipCancel: true,
+		Price: string(price), Tree: tree, RoleDir: dir,
+		Ceiling: boot.ceiling, DefinitionCeiling: boot.ceiling, Mode: "cancel", SkipCancel: true,
+		Model: ModelID, Title: "tenant isolation", Goal: rehearsalGoal,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -619,15 +649,15 @@ func rehearseSkip(t *testing.T) {
 
 func setPublishEnv(t *testing.T, pin string) {
 	t.Helper()
-	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo)
-	t.Setenv("FACTORY_ROLE_SOURCE_REPO", DreamingRepo)
+	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", "northstar-ai-labs/dreaming")
+	t.Setenv("FACTORY_ROLE_SOURCE_REPO", "northstar-ai-labs/dreaming")
 	t.Setenv("FACTORY_REF_PREFIX", RefPrefix)
 	t.Setenv("FACTORY_ISSUE_KEY", "dreaming#454")
 	t.Setenv("FACTORY_PRIMARY_NAME", "pipe")
 	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "oracle")
 	t.Setenv("FACTORY_EVIDENCE_MUTATION", "oracle/tenant_test.go")
 	if pin != "" {
-		t.Setenv("DREAMING_PIN", pin)
+		t.Setenv("ROLE_PIN", pin)
 	}
 }
 
@@ -644,7 +674,7 @@ func writeLivePair(t *testing.T) (primary, second string) {
 	next := strings.ReplaceAll(string(raw), "name: pipe", "name: widget")
 	next = strings.ReplaceAll(next, "owner: northstar-ai-labs, name: dreaming", "owner: example, name: widget")
 	next = strings.Replace(next, "issueKey: dreaming#454", "issueKey: widget#1", 1)
-	next = strings.Replace(next, "refPrefix: factory/dreaming-454-", "refPrefix: factory/draft-", 1)
+	next = strings.Replace(next, "refPrefix: factory/draft-a-", "refPrefix: factory/draft-b-", 1)
 	next = strings.Replace(next, "ceilingCents: 2500", "ceilingCents: 900", 1)
 	if err := os.WriteFile(filepath.Join(second, "factory.yaml"), []byte(next), 0o644); err != nil {
 		t.Fatal(err)
@@ -694,7 +724,18 @@ func secondDispatch(t *testing.T, ctx context.Context, role, pin string, git *ch
 		}
 		shas = append(shas, strings.TrimSpace(string(out)))
 	}
-	_, _, blobs, err := LoadTree(role)
+	_, _, blobs, err := LoadTree(role, definition.Factory{
+		Native: &definition.NativeDeclaration{
+			Root: "lead", Implementer: "worker", Reviewer: "checker",
+			Seats: []string{"lead", "manager", "worker", "checker"},
+		},
+		RoleSource: &definition.RoleSource{
+			Roster: definition.RosterSource{Path: "org/roster.yaml"},
+			Seats:  definition.SeatFiles{PathTemplate: "org/agents/{slug}/{file}", Files: []string{"AGENTS.md", "HEARTBEAT.md", "SOUL.md", "TOOLS.md"}},
+		},
+		AgentDefaults: definition.AgentDefaults{Model: ModelID},
+		Inference:     &definition.Inference{Rates: &definition.InferenceRates{Models: []definition.ModelRate{{Name: ModelID}}}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -710,11 +751,12 @@ func secondDispatch(t *testing.T, ctx context.Context, role, pin string, git *ch
 	t.Setenv("M6_GITHUB_APP_PRIVATE_KEY", pemText)
 	t.Setenv("M1_OPENAI_BASE_URL", model)
 	t.Setenv("M1_OPENAI_API_KEY", "sk-offline-rehearsal")
+	t.Setenv("FACTORY_DEFINITION", writeChainDefinition(t))
 	t.Setenv("FACTORY_ROLE_SOURCE", role)
 	t.Setenv("ROLE_BLOBS", string(rawBlobs))
-	t.Setenv("DREAMING_PIN", pin)
-	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo)
-	t.Setenv("FACTORY_ROLE_SOURCE_REPO", DreamingRepo)
+	t.Setenv("ROLE_PIN", pin)
+	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", "northstar-ai-labs/dreaming")
+	t.Setenv("FACTORY_ROLE_SOURCE_REPO", "northstar-ai-labs/dreaming")
 	t.Setenv("FACTORY_REF_PREFIX", RefPrefix)
 	t.Setenv("FACTORY_ISSUE_KEY", "dreaming#454")
 	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "oracle")
@@ -774,7 +816,7 @@ func TestCheckoutAtPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	remote := "file://" + bare
-	if err := checkoutDreaming(ctx, header, remote, dest, pin); err != nil {
+	if err := checkoutPin(ctx, header, remote, dest, pin); err != nil {
 		t.Fatal(err)
 	}
 	head, err := gitHead(dest)
@@ -788,7 +830,7 @@ func TestCheckoutAtPin(t *testing.T) {
 	if err != nil || string(body) != "seat\n" {
 		t.Fatalf("checkout body %q %v", body, err)
 	}
-	if err := checkoutDreaming(ctx, header, remote, dest, pin); err != nil {
+	if err := checkoutPin(ctx, header, remote, dest, pin); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -813,6 +855,7 @@ func TestGatherPassesAndRunsChain(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(markDir) })
 	sweepLog := filepath.Join(t.TempDir(), "sweep")
 	var calls int
+	var writerTurns int
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
 			_, _ = io.WriteString(w, `{"data":[{"id":"`+ModelID+`"}]}`)
@@ -823,16 +866,24 @@ func TestGatherPassesAndRunsChain(t *testing.T) {
 			return
 		}
 		calls++
+		reqBody, _ := io.ReadAll(r.Body)
 		w.Header().Set("x-litellm-response-cost", "0.01")
 		w.Header().Set("Content-Type", "application/json")
-		if calls == 1 {
-			survivor := filepath.Join(markDir, "survivor")
-			command := "set -e\nsetsid bash -c 'echo $$ > " + survivor + "; exec -a zz-gseat sleep 300' >/dev/null 2>&1 &\nfor i in 1 2 3 4 5 6 7 8 9 10; do\n  if [ -s " + survivor + " ]; then break; fi\n  sleep 0.05\ndone\nif [ ! -s " + survivor + " ]; then echo survivor-missing; exit 1; fi\nspid=$(cat " + survivor + ")\nok=0\nfor i in 1 2 3 4 5 6 7 8 9 10; do\n  if tr '\\0' ' ' < /proc/$spid/cmdline 2>/dev/null | grep -q zz-gseat; then ok=1; break; fi\n  sleep 0.05\ndone\nif [ \"$ok\" -ne 1 ]; then echo survivor-not-alive; exit 1; fi\ncat > tenantpkg/tenant_test.go << 'EOF'\npackage oracle\n\nimport \"testing\"\n\nfunc TestTenantIsolation(t *testing.T) {\n\tif tenant() != \"factoryEvidencePass\" {\n\t\tt.Fatal(\"tenant\")\n\t}\n}\n\nfunc tenant() string { return \"factoryEvidencePass\" }\nEOF\ngit add -A\ngit -c user.email=dreaming@example.com -c user.name=dreaming -c commit.gpgsign=false commit -m tenant\n"
-			args, _ := json.Marshal(map[string]string{"command": command})
-			_, _ = fmt.Fprintf(w, `{"model":"%s","choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":%s}}]}}]}`, ModelID, strconv.Quote(string(args)))
+		if strings.Contains(string(reqBody), "FACTORY_EVIDENCE_MUTATION") {
+			writerTurns++
+		}
+		if writerTurns%2 == 0 || !strings.Contains(string(reqBody), "FACTORY_EVIDENCE_MUTATION") {
+			_, _ = io.WriteString(w, `{"model":"`+ModelID+`","choices":[{"message":{"role":"assistant","content":"done"}}]}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"model":"`+ModelID+`","choices":[{"message":{"role":"assistant","content":"done"}}]}`)
+		survivor := filepath.Join(markDir, "survivor")
+		commit := "if [ ! -f tenantpkg/tenant_test.go ]; then\ncat > tenantpkg/tenant_test.go << 'EOF'\npackage oracle\n\nimport \"testing\"\n\nfunc TestTenantIsolation(t *testing.T) {\n\tif tenant() != \"factoryEvidencePass\" {\n\t\tt.Fatal(\"tenant\")\n\t}\n}\n\nfunc tenant() string { return \"factoryEvidencePass\" }\nEOF\ngit add -A\ngit -c user.email=factory@example.com -c user.name=factory -c commit.gpgsign=false commit -m tenant\nfi\n"
+		command := "set -e\n" + commit
+		if writerTurns == 1 {
+			command = "set -e\nsetsid bash -c 'echo $$ > " + survivor + "; exec -a zz-gseat sleep 300' >/dev/null 2>&1 &\nfor i in 1 2 3 4 5 6 7 8 9 10; do\n  if [ -s " + survivor + " ]; then break; fi\n  sleep 0.05\ndone\nif [ ! -s " + survivor + " ]; then echo survivor-missing; exit 1; fi\nspid=$(cat " + survivor + ")\nok=0\nfor i in 1 2 3 4 5 6 7 8 9 10; do\n  if tr '\\0' ' ' < /proc/$spid/cmdline 2>/dev/null | grep -q zz-gseat; then ok=1; break; fi\n  sleep 0.05\ndone\nif [ \"$ok\" -ne 1 ]; then echo survivor-not-alive; exit 1; fi\n" + commit
+		}
+		args, _ := json.Marshal(map[string]string{"command": command})
+		_, _ = fmt.Fprintf(w, `{"model":"%s","choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":%s}}]}}]}`, ModelID, strconv.Quote(string(args)))
 	}))
 	t.Cleanup(model.Close)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -902,12 +953,16 @@ func TestGatherPassesAndRunsChain(t *testing.T) {
 	t.Setenv("M1_OPENAI_API_KEY", "sk-offline-rehearsal")
 	t.Setenv("FACTORY_ROLE_SOURCE", dir)
 	t.Setenv("ROLE_BLOBS", string(rawBlobs))
-	t.Setenv("DREAMING_PIN", pin)
-	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", DreamingRepo)
-	t.Setenv("FACTORY_ROLE_SOURCE_REPO", DreamingRepo)
+	t.Setenv("ROLE_PIN", pin)
+	t.Setenv("FACTORY_PUBLISH_DRAFT_REPO", "northstar-ai-labs/dreaming")
+	t.Setenv("FACTORY_ROLE_SOURCE_REPO", "northstar-ai-labs/dreaming")
 	t.Setenv("FACTORY_REF_PREFIX", RefPrefix)
 	t.Setenv("FACTORY_ISSUE_KEY", "dreaming#454")
 	t.Setenv("FACTORY_PRIMARY_NAME", "pipe")
+	t.Setenv("PRIMARY_CEILING_CENTS", "2500")
+	t.Setenv("SECOND_CEILING_CENTS", "900")
+	t.Setenv("FACTORY_REQUEST_CEILING_CENTS", "2500")
+	t.Setenv("FACTORY_SECOND_REQUEST_CEILING_CENTS", "900")
 	t.Setenv("CONFIRM", ConfirmValue)
 	t.Setenv("FACTORY_SHA", shas[2])
 	t.Setenv("FACTORY_GIT_DIR", repo)
@@ -923,15 +978,63 @@ func TestGatherPassesAndRunsChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin = strings.TrimSpace(string(pinOut))
-	t.Setenv("DREAMING_PIN", pin)
+	t.Setenv("ROLE_PIN", pin)
 	t.Setenv("FACTORY_EVIDENCE_PACKAGE", "tenantpkg")
 	t.Setenv("FACTORY_EVIDENCE_MUTATION", "tenantpkg/tenant_test.go")
 	t.Setenv("FACTORY_PRIMARY_NAME", "pipe")
-	t.Setenv("FACTORY_ROLE_SOURCE_REPO", DreamingRepo)
+	t.Setenv("FACTORY_ROLE_SOURCE_REPO", "northstar-ai-labs/dreaming")
 	primary, second := writeLivePair(t)
+	for _, defDir := range []string{primary, second} {
+		raw, err := os.ReadFile(filepath.Join(defDir, "factory.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := strings.ReplaceAll(string(raw), "package: oracle", "package: tenantpkg")
+		next = strings.ReplaceAll(next, "mutation: oracle/tenant_test.go", "mutation: tenantpkg/tenant_test.go")
+		if err := os.WriteFile(filepath.Join(defDir, "factory.yaml"), []byte(next), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secondRole := filepath.Join(t.TempDir(), "second-role")
+	gitCmd(t, dir, "clone", "--no-hardlinks", dir, secondRole)
+	gitCmd(t, secondRole, "config", "user.email", "factory@example.com")
+	gitCmd(t, secondRole, "config", "user.name", "factory")
+	mustFile(t, filepath.Join(secondRole, "org", "roster.yaml"), `agents:
+  - slug: sponsor
+    role: ceo
+  - slug: lead
+    role: manager
+    reports_to: sponsor
+  - slug: worker
+    role: general
+    reports_to: lead
+  - slug: checker
+    role: general
+    reports_to: lead
+`)
+	gitCmd(t, secondRole, "add", "org/roster.yaml")
+	gitCmd(t, secondRole, "commit", "-m", "three seats")
+	secondRaw, err := os.ReadFile(filepath.Join(second, "factory.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondNext := string(secondRaw)
+	for _, pair := range [][2]string{
+		{"seats: [lead, manager, worker, checker]", "seats: [lead, worker, checker]"},
+		{`title: "Factory draft"`, `title: "Widget draft"`},
+		{"  model: \"nous/claude-sonnet-5.5\"", "  model: fallback"},
+	} {
+		if !strings.Contains(secondNext, pair[0]) {
+			t.Fatalf("second definition missing %q", pair[0])
+		}
+		secondNext = strings.Replace(secondNext, pair[0], pair[1], 1)
+	}
+	if err := os.WriteFile(filepath.Join(second, "factory.yaml"), []byte(secondNext), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("FACTORY_DEFINITION", primary)
 	t.Setenv("FACTORY_SECOND_DEFINITION", second)
-	t.Setenv("FACTORY_SECOND_ROLE_SOURCE", dir)
+	t.Setenv("FACTORY_SECOND_ROLE_SOURCE", secondRole)
 	t.Setenv("FACTORY_SECRET_NAMES", "M1_OPENAI_BASE_URL,M1_OPENAI_API_KEY,M6_GITHUB_APP_ID,M6_GITHUB_APP_PRIVATE_KEY")
 	t.Setenv("FACTORY_SWEEP_LOG", sweepLog)
 	t.Cleanup(func() { _ = os.Remove("preflight.json") })
@@ -939,11 +1042,34 @@ func TestGatherPassesAndRunsChain(t *testing.T) {
 	prevNote := noteRehearsal
 	noteRehearsal = func() { rehearsed = true }
 	t.Cleanup(func() { noteRehearsal = prevNote })
+	var delegated []string
+	prevDel := noteDelegate
+	noteDelegate = func(name string) { delegated = append(delegated, name) }
+	t.Cleanup(func() { noteDelegate = prevDel })
+	var plans []string
+	prevPlan := notePlan
+	notePlan = func(model, title string) { plans = append(plans, model+" "+title) }
+	t.Cleanup(func() { notePlan = prevPlan })
+	var isolation []string
+	prevIso := noteIsolation
+	noteIsolation = func(check string) { isolation = append(isolation, check) }
+	t.Cleanup(func() { noteIsolation = prevIso })
 	if err := RunChecked(ctx, "live"); err != nil {
 		t.Fatal(err)
 	}
 	if rehearsed {
 		t.Fatal("live selected the rehearsal chain")
+	}
+	wantDelegated := []string{"manager", "worker", "checker", "worker", "checker"}
+	if strings.Join(delegated, ",") != strings.Join(wantDelegated, ",") {
+		t.Fatalf("delegated %v", delegated)
+	}
+	wantPlans := []string{ModelID + " Factory draft", "fallback Widget draft"}
+	if strings.Join(plans, "|") != strings.Join(wantPlans, "|") {
+		t.Fatalf("plans %v", plans)
+	}
+	if strings.Join(isolation, ",") != "404,404,budget,budget" {
+		t.Fatalf("isolation %v", isolation)
 	}
 	raw, err := os.ReadFile("preflight.json")
 	if err != nil {
@@ -956,12 +1082,25 @@ func TestGatherPassesAndRunsChain(t *testing.T) {
 	if !report.Passed() {
 		t.Fatalf("preflight %+v", report.Rows)
 	}
-	if calls < 1 || git.pulls() != 1 || !git.draft() {
-		t.Fatalf("chain calls %d pulls %d draft %v", calls, git.pulls(), git.draft())
+	titles, repos := git.published()
+	if calls < 1 || git.pulls() != 2 || !git.draft() || strings.Join(titles, "|") != "Factory draft|Widget draft" || strings.Join(repos, "|") != "northstar-ai-labs/dreaming|example/widget" {
+		t.Fatalf("chain calls %d pulls %d draft %v titles %v repos %v", calls, git.pulls(), git.draft(), titles, repos)
 	}
-	parent := revParse(filepath.Join(git.project, "northstar-ai-labs", "dreaming.git"), git.head()+"^")
-	if parent != pin {
-		t.Fatalf("published parent %s pin %s", parent, pin)
+	foundPin := false
+	for _, repo := range []string{"northstar-ai-labs/dreaming.git", "example/widget.git"} {
+		gitDir := filepath.Join(git.project, repo)
+		out, err := exec.Command("git", "--git-dir", gitDir, "rev-list", "--all").Output()
+		if err != nil {
+			continue
+		}
+		for _, sha := range strings.Fields(string(out)) {
+			if revParse(gitDir, sha+"^") == pin {
+				foundPin = true
+			}
+		}
+	}
+	if !foundPin {
+		t.Fatalf("no published parent is the pin %s", pin)
 	}
 	var ran int
 	if err := admin.QueryRow(ctx, `SELECT count(*) FROM `+pgx.Identifier{schema}.Sanitize()+`.run_events WHERE type = 'evidence.test' AND payload_json->>'text' LIKE '%"Action":"run"%'`).Scan(&ran); err != nil {
