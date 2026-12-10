@@ -76,7 +76,14 @@ helm.sh/hook-delete-policy: {{ $policy }}
 {{- if or (eq $tag "") (eq $tag "latest") -}}
 {{- fail "global.image.tag is required and must be pinned" -}}
 {{- end -}}
-{{- $reg := $root.Values.global.image.registry | toString | trim -}}
+{{- $raw := $root.Values.global.image.registry -}}
+{{- if not (kindIs "string" $raw) -}}
+{{- fail "global.image.registry is null" -}}
+{{- end -}}
+{{- $reg := $raw | trim -}}
+{{- if eq $reg "<nil>" -}}
+{{- fail "global.image.registry is null" -}}
+{{- end -}}
 {{- if $reg -}}
 {{- printf "%s/%s:%s" $reg $repo $tag -}}
 {{- else -}}

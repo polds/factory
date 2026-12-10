@@ -60,7 +60,7 @@ func TestBuilderMatchesHelmRender(t *testing.T) {
 
 func fixtureConfig() Config {
 	return Config{
-		Image:            "ghcr.io/acme/oz-agent-worker:test",
+		Image:            "ghcr.io/polds/oz-agent-worker:test",
 		ImagePullPolicy:  "IfNotPresent",
 		WebSocketURL:     "ws://factory-factoryd.factory.svc:8080/api/v1/selfhosted/worker/ws",
 		ServerRootURL:    "http://factory-factoryd.factory.svc:8080",
@@ -70,7 +70,6 @@ func fixtureConfig() Config {
 		FullName:         "factory",
 		AppName:          "factory",
 		ReleaseName:      "factory",
-		ImagePullSecrets: []string{"ghcr-pull"},
 	}
 }
 

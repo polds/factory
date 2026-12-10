@@ -34,8 +34,6 @@ spec:
       terminationGracePeriodSeconds: 600
       serviceAccountName: factory-worker-standard
       automountServiceAccountToken: true
-      imagePullSecrets:
-        - name: ghcr-pull
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -44,7 +42,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: oz-agent-worker
-          image: "ghcr.io/acme/oz-agent-worker:test"
+          image: "ghcr.io/polds/oz-agent-worker:test"
           imagePullPolicy: IfNotPresent
           args:
             - --config-file
