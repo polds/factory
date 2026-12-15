@@ -531,6 +531,82 @@ Verify: the install driver runs the cross-read and cross-spend checks after both
 
 TF-1 can proceed beside TF-2 and TF-3. TF-4 waits on TF-2 and TF-3. TF-5 is the last check of TF-4. TF does not unfreeze M10-G.
 
+## TG — Onboarding and multi-org
+
+Peter's DC-7 answer (2026-12-08 10:27 PST) places this milestone after TF: onboarding and multi-org, proved on a third repository. This section is the design. Peter reviews the scope before any implementation pull request. This change does not implement TG.
+
+Factory core stays target-agnostic ([16](16-target-agnostic-core.md)). One `factoryd` serves many factories. A factory is one applied definition ([16](16-target-agnostic-core.md#tenancy)). This section names no target repository. The third repository is an operator-supplied definition. `examples/widget-factory/` stays the offline fixture from [TF-1](#tf-1--first-authorized-live-run). It is not the proof.
+
+TG follows TF's exit: one published chart, real images, a fresh-cluster install, two factories on two repositories, and live isolation ([TF](#tf--two-factory-deployment)). D6 stays the historical note under TF-1. TG does not reopen it and does not unfreeze M10-G.
+
+Implementation waits on the open questions below. The acceptance on each item is the proposal those answers can change. A missing factory value (App identity, gateway URL, repository list, chart tag) does not fall through to another factory, to an unprefixed secret, or to a planted token. Where [16](16-target-agnostic-core.md#tenancy) still names a deployment singleton, TG keeps that singleton until the open question says the field may be omitted.
+
+### TG-1 — Bring-your-own-repo quickstart
+
+The operator registers a repository this deployment does not already serve by writing a definition and agent files. `factoryd`, the chart, the console, and the workflows stay as they are.
+
+The definition is the tree in [03](03-definition-schema.md#factoryyaml). Agent instructions are `agents/<name>/agent.md` ([03](03-definition-schema.md)). Role-source seat files are a separate pin from those agent files ([16](16-target-agnostic-core.md#role-source)). Which of the two the quickstart includes is open question 3. The load path stays the one validator. The quickstart adds no importer.
+
+Paths, when implemented: the quickstart text, plus the operator's definition and agent files. No path under `cmd/`, `internal/`, `web/`, `deploy/`, `.github/workflows/`, or `spike/`.
+
+Acceptance: a third repository, distinct from the two TF repositories, is registered from those files. The factory product diff for that proof is empty. Publish stays draft-only: one draft pull request, and no merge, ready, label, or review call ([16](16-target-agnostic-core.md#security-properties-that-stay)). `scripts/check-target-agnostic.sh` exits 0.
+
+Verify: the proof log records the draft URL and the empty product diff. An agent does not dispatch the live workflow. The orchestrator dispatches, as for TF-1.
+
+### TG-2 — Console factory switcher and per-factory views
+
+[09](09-web-console.md#surfaces) draws a factory rail beside the sections. The rail is the button list in `web/console/src/shell/AppShell.tsx:48-69`. The section table at `web/console/src/shell/AppShell.tsx:7-21` already scopes work items, inbox, definition, scorers, benchmarks, improvement, automations, webhooks, deliveries, and secrets to `/f/$factory/...`. Dashboard (`/`), Runs (`/runs`), and Workers (`/workers`) are `needsFactory: false`. Choosing a factory navigates only when the path already has a section (`web/console/src/shell/AuthedShell.tsx:28-37`). From Dashboard, Runs, or Workers the click records the pick and leaves the page. Dashboard's subtitle is "All factories" (`web/console/src/features/dashboard/index.tsx:90`). Runs uses the same subtitle (`web/console/src/features/runs/list-page.tsx:77`) and filters by agent, status, source, model, worker, and failure class, with no factory filter (`web/console/src/features/runs/types.ts:16-23`). Workers reads "All factories · workers connect to factoryd and pull runs by pool" (`web/console/src/features/workers/index.tsx:93`).
+
+The rail lists `GET /api/v1/factory`. A factory-scoped key receives only its factory. Another factory's run is an empty 404, and a path or query that names another factory is 403 ([04](04-protocols-and-apis.md#2-rest-api)). The deployment admin key still lists every factory. The console stays on the public API ([09](09-web-console.md)). `GET /api/v1/agent/runs` already accepts `factory_id` ([16](16-target-agnostic-core.md#tenancy)). TG-2 does not add a console-only route.
+
+Acceptance: with two factories visible to the caller, the selected factory is the Dashboard and the Runs list. Those views do not show the other factory's run ids, secret names, or definition bytes. A scoped key's rail has one factory, and switching does not widen the key. Workers stay the shared pool (one worker API key, [16](16-target-agnostic-core.md#tenancy)) unless open question 4 says otherwise.
+
+Paths, when implemented: `web/console/` and [09](09-web-console.md).
+
+Verify: a console test with two factories, and the same screens under a factory-scoped key. The admin key is not the actor in the isolation check.
+
+### TG-3 — Per-factory GitHub App identity and inference gateway
+
+Both are deployment singletons today ([16](16-target-agnostic-core.md#tenancy)):
+
+- GitHub App id and private key. A minted token names only repositories that factory lists. `app` mode is required once a second factory is registered. Applying a second factory in `pat` mode fails closed.
+- Inference gateway URL from `FACTORY_INFERENCE_OPENAI_COMPATIBLE_BASE_URL`, and one companion key. Every factory on the process uses that URL. The schema accepts `inference.providers[].baseUrl` ([03](03-definition-schema.md#factoryyaml)). Assignment does not read it. Per-factory gateways are the later option named in that tenancy section. TA left both items for later ([16](16-target-agnostic-core.md#out-of-scope)).
+
+TG-3 is that later work. Factory A's model call uses A's gateway and A's inference credential. A's minted token still names only A's repositories. A does not read B's App private key, B's gateway URL, or B's inference credential. A missing value fails the mint or the call. It does not fall through to B. Whether omission may instead keep the deployment singleton is open question 6. Whether identity is a distinct App id and private key per factory, or an installation id of the one deployment App, is open question 5. This design does not add the schema field.
+
+Issue [#217](https://github.com/polds/factory/issues/217) (filling `inference.rates` from a live gateway) stays out unless open question 7 adds it. The ceiling hard stop already stands without that fetch ([16](16-target-agnostic-core.md#out-of-scope)).
+
+Paths, when implemented: factory-scoped App and gateway configuration, the mint path, and the assignment path that copies the gateway URL. The chart gains a per-factory secret slot only for the shape question 5 picks. `values.yaml` still does not gain a target repository ([16](16-target-agnostic-core.md#helm-and-config)).
+
+Acceptance: two factories, two identities, two gateways, under the answers to questions 5 and 6. A's token repository list is A's list. A's assignment base URL is A's URL. B's spent cents and B's secret values are unchanged. `scripts/check-target-agnostic.sh` exits 0.
+
+Verify: an integration test with two factories. The deployment admin key is not the isolation actor.
+
+### TG-4 — Chart release and versioning policy
+
+TF-3 publishes real images and removes `ghcr.io/acme` from the chart the operator installs ([TF-3](#tf-3--publish-chart-images)). The chart is `version: 0.1.0` and `appVersion: "0.1.0"` (`deploy/helm/factory/Chart.yaml:5-6`). `image.tag` is pinned. An empty tag or `latest` fails the render ([10](10-kubernetes-and-helm.md#chart-decisions)). Helm does not upgrade CRDs. `factoryctl crds apply` is the CRD upgrade path ([10](10-kubernetes-and-helm.md#m7-applied)).
+
+No release policy is written. This design does not choose a new version, a compatibility rule, or a chart-package registry. Open question 8 is that choice. The policy keeps the pin rule and the CRD rule, and it names no target repository.
+
+Acceptance: the policy states how `version` and `appVersion` move relative to the image tags TF-3 publishes, who cuts a release, and where the chart artifact is published. A release under that policy uses pinned tags. CRD upgrades stay `factoryctl crds apply`.
+
+Verify: the policy text is the proof. The TF-3 render check still finds no `ghcr.io/acme`. This design does not cut a release.
+
+TG-1's claim that the repository is a third one waits on TF-4 and TF-5. The quickstart text can be written earlier, and it names no repository. TG-2 uses the console and the factory list as they are. It does not wait on TG-3. TG-3 waits on TF-5 before a second credential is live. TG-4's policy text can be written beside TF-3. A release the policy governs waits until TF-3 has removed `ghcr.io/acme` from the installed chart. TG-1's live draft uses the GitHub App identity question 5 selects. A new per-factory key means that live proof waits on TG-3. The deployment App already required for a second factory means the live proof does not wait on TG-3.
+
+Out of scope: implementing any TG item in this change; redoing TF-4; a target repository name in core, the chart, a workflow, or this section; merge, ready, labels, review requests, or comments on the published pull request; per-factory Slack or Linear apps, a second webhook URL, and a per-factory evidence admin URL ([16](16-target-agnostic-core.md#tenancy)); `dotted_to` and `allowAncestorShortcut`; untrusted operators on one database (one Helm release is one operator); issue #217 unless question 7 adds it; unfreezing M10-G; an agent dispatching a live workflow; filing new issues from this design.
+
+Open questions for Peter:
+
+1. Does multi-org mean several organizations on one factory's `repositories` list, several factories, or both?
+2. Does the third repository join the TF deployment, or a separate install?
+3. Which files does the quickstart require, and which page holds the text?
+4. Do Dashboard and Runs follow the selected factory, as proposed above? Do Workers stay the shared pool?
+5. Is a per-factory GitHub App identity a distinct App id and private key, or an installation id of the deployment App?
+6. May a factory omit the App identity or the gateway and keep the deployment singleton, or does omission fail closed?
+7. Does TG-3 include filling `inference.rates` from the gateway ([#217](https://github.com/polds/factory/issues/217))?
+8. Do `version` and `appVersion` stay equal? Is a chart release a GitHub Release, an OCI artifact, or both? Who cuts it, and which doc holds the policy?
+
 ## D6 — Live-run preflight and draft publication (historical)
 
 Historical. Superseded by TF-1: two definition files, no hard-coded target. D6a stops a role-files run at a server-computed worst-case cost. D6b opens one draft pull request after the reviewer's exact commit passes. D6c is the preflight, the driver, and the manual workflow. The workflow is `workflow_dispatch` only. It is not dispatched from an agent. TA-5 re-points this preflight and that workflow at two definition files. The command below is the conformance script. The first authorized live run is TF-1, not the end of TA: two definitions on one `factoryd`, live isolation, a 2500 cent cap from each definition and each run request, draft pull requests only.
