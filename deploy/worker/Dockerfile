@@ -9,14 +9,14 @@
 # Build from the repo root:
 #
 #   docker build -t factory-upstream-worker:dev deploy/worker
-FROM golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS build
+FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS build
 
 # git is required to clone the pinned revision and to stamp vcs metadata.
 RUN apk add --no-cache git=2.54.1-r0
 
 WORKDIR /src
 
-# Stay on Go 1.26.11. Upstream main requires go 1.27.3.
+# Stay on Go 1.26.12. Upstream main requires go 1.27.3.
 ARG WORKER_REF=63dbb8ae8ccb3941392691f5c628e3365d8e248e
 # Full clone, then the pinned commit, then a clean-tree check. go build
 # records vcs.revision / vcs.modified from this checkout. The binary is
