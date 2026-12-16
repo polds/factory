@@ -55,7 +55,6 @@ func TestUnsetAndMalformedInputsFail(t *testing.T) {
 	}
 
 	t.Setenv("ROLE_PIN", "")
-	t.Setenv("DREAMING_PIN", "")
 	if _, err := readPin(); err == nil || !strings.Contains(err.Error(), "missing ROLE_PIN") {
 		t.Fatal(err)
 	}
@@ -63,9 +62,8 @@ func TestUnsetAndMalformedInputsFail(t *testing.T) {
 	if _, err := readPin(); err == nil || !strings.Contains(err.Error(), "malformed ROLE_PIN") {
 		t.Fatal(err)
 	}
-	t.Setenv("ROLE_PIN", "")
-	t.Setenv("DREAMING_PIN", "nope")
-	if _, err := readPin(); err == nil || !strings.Contains(err.Error(), "malformed DREAMING_PIN") {
+	t.Setenv("ROLE_PIN", "nope")
+	if _, err := readPin(); err == nil || !strings.Contains(err.Error(), "malformed ROLE_PIN") {
 		t.Fatal(err)
 	}
 }

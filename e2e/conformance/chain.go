@@ -37,7 +37,15 @@ type ChainInput struct {
 	Price    string
 	Tree     definition.NativeTree
 	RoleDir  string
-	Ceiling  int64
+	// Ceiling is the run request's ceilingCents. DefinitionCeiling is
+	// budget.ceilingCents from that factory's definition file. A missing
+	// value is not filled from a harness constant.
+	Ceiling           int64
+	DefinitionCeiling int64
+	// Model, Title, and Goal come from the definition. Empty fails closed.
+	Model string
+	Title string
+	Goal  string
 	// Mode selects the stop: good, tiny, allowance, cancel, no-sentinel, compile.
 	Mode string
 	// SkipCancel is the mutation of the cancel rehearsal: the same chain
@@ -47,22 +55,36 @@ type ChainInput struct {
 
 // ChainResult is what the rehearsal observed.
 type ChainResult struct {
-	X           string
-	Published   bool
-	JoinRefused bool
-	Spent       int64
+	X            string
+	Published    bool
+	JoinRefused  bool
+	Spent        int64
+	FactoryID    string
+	InvocationID string
+	RunID        string
 }
 
 // noteRehearsal runs at the start of the rehearsal chain. Live must not call
 // RunChain. Tests replace this to prove mode=live did not select it.
 var noteRehearsal = func() {}
 
+// noteQueueMint runs immediately before OpenNativeTree, which is the queue
+// seam, and before a publish token mint. admitRequestCeiling returns first,
+// so a missing or over-cap request never reaches either seam.
+var noteQueueMint = func() {}
+
+// noteDelegate records each assignee the live chain delegates.
+var noteDelegate = func(assignee string) {}
+
+// notePlan records the model id and work-item title each live chain uses.
+var notePlan = func(model, title string) {}
+
 type openedSeat struct {
 	factoryUID string
 	invID      string
 	key        string
 	token      string
-	viktorRun  string
+	writerRun  string
 	rootTask   string
 	rootRun    string
 	agentID    string
@@ -72,7 +94,7 @@ type openedSeat struct {
 // text supplied by the test. mode=live does not call it.
 func RunChain(ctx context.Context, in ChainInput) (ChainResult, error) {
 	noteRehearsal()
-	seat, err := openViktor(ctx, in)
+	seat, err := openWriter(ctx, in)
 	if err != nil {
 		return ChainResult{}, err
 	}
@@ -81,23 +103,27 @@ func RunChain(ctx context.Context, in ChainInput) (ChainResult, error) {
 	if err != nil {
 		return ChainResult{}, err
 	}
-	if err := postBundle(in.BaseURL, seat.viktorRun, seat.token, sha, bundle); err != nil {
+	if err := postBundle(in.BaseURL, seat.writerRun, seat.token, sha, bundle); err != nil {
 		return ChainResult{}, err
 	}
-	oskar, err := in.Server.DelegateNative(ctx, seat.factoryUID, seat.rootTask, api.NativeDelegateRequest{
-		Assignee: "oskar-lindgren", IdempotencyKey: seat.key + "-oskar", JoinPolicy: store.JoinFailParent,
+	if strings.TrimSpace(in.Tree.Reviewer) == "" {
+		return ChainResult{}, fmt.Errorf("native.reviewer is required")
+	}
+	noteDelegate(in.Tree.Reviewer)
+	reviewer, err := in.Server.DelegateNative(ctx, seat.factoryUID, seat.rootTask, api.NativeDelegateRequest{
+		Assignee: in.Tree.Reviewer, IdempotencyKey: seat.key + "-reviewer", JoinPolicy: store.JoinFailParent,
 	})
 	if err != nil {
-		return ChainResult{}, fmt.Errorf("delegate oskar: %w", err)
+		return ChainResult{}, fmt.Errorf("delegate reviewer: %w", err)
 	}
-	oskarAct, err := coordination.ClaimActivation(ctx, in.Store, oskar.ChildID, store.ClaimInput{AgentID: seat.agentID})
+	reviewAct, err := coordination.ClaimActivation(ctx, in.Store, reviewer.ChildID, store.ClaimInput{AgentID: seat.agentID})
 	if err != nil {
 		return ChainResult{}, err
 	}
 	if _, err := in.Store.Lease(ctx, "default", time.Minute, 8); err != nil {
 		return ChainResult{}, err
 	}
-	oskarExec, err := in.Store.StartExecution(ctx, oskarAct.RunID, "dreaming-worker", hashToken("oskar-"+seat.token))
+	reviewExec, err := in.Store.StartExecution(ctx, reviewAct.RunID, "factory-worker", hashToken("review-"+seat.token))
 	if err != nil {
 		return ChainResult{}, err
 	}
@@ -106,13 +132,13 @@ func RunChain(ctx context.Context, in ChainInput) (ChainResult, error) {
 		evidenceEvent(harness.EvidenceTestsFailed, red),
 		evidenceEvent(harness.EvidenceTestsPassed, green),
 	}
-	if _, err := in.Store.AppendEvents(ctx, oskarAct.RunID, oskarExec.ID, 0, events); err != nil {
+	if _, err := in.Store.AppendEvents(ctx, reviewAct.RunID, reviewExec.ID, 0, events); err != nil {
 		return ChainResult{}, err
 	}
 	if _, err := in.Store.Lease(ctx, "default", time.Minute, 8); err != nil {
 		return ChainResult{}, err
 	}
-	rootExec, err := in.Store.StartExecution(ctx, seat.rootRun, "dreaming-worker", hashToken("root-"+seat.token))
+	rootExec, err := in.Store.StartExecution(ctx, seat.rootRun, "factory-worker", hashToken("root-"+seat.token))
 	if err != nil {
 		return ChainResult{}, fmt.Errorf("start root: %w", err)
 	}
@@ -121,20 +147,21 @@ func RunChain(ctx context.Context, in ChainInput) (ChainResult, error) {
 	}
 	// Evidence is in place before the model call so a 402 or a denied
 	// reserve still reaches the publisher instead of failing the bundle post.
-	_ = runSeat(ctx, in, seat.viktorRun, seat.token, 1)
+	_ = runSeat(ctx, in, seat.writerRun, seat.token, 1)
 	if in.Mode == "cancel" {
 		if !in.SkipCancel {
 			if _, err := in.Server.CancelNativeSubtree(ctx, seat.factoryUID, seat.rootTask, false); err != nil {
 				return ChainResult{}, err
 			}
 		}
-		_ = runSeat(ctx, in, seat.viktorRun, seat.token, 1)
+		_ = runSeat(ctx, in, seat.writerRun, seat.token, 1)
 	}
 	_, completeErr := in.Server.CompleteNative(ctx, seat.factoryUID, seat.rootTask, false)
 	published := completeErr == nil && draftOpened(ctx, in.DSN, seat.invID)
 	return ChainResult{
 		X: sha, Published: published, JoinRefused: true,
-		Spent: spentCents(ctx, in.DSN, seat.invID),
+		Spent:     spentCents(ctx, in.DSN, seat.invID),
+		FactoryID: seat.factoryUID, InvocationID: seat.invID, RunID: seat.writerRun,
 	}, nil
 }
 
@@ -151,10 +178,30 @@ func chooseFactory(fac []api.Factory) (api.Factory, error) {
 	return api.Factory{}, fmt.Errorf("missing factory %s", name)
 }
 
-func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
-	if in.Ceiling <= 0 {
-		in.Ceiling = CeilingCents
+// admitRequestCeiling refuses a missing definition ceiling, a missing
+// request ceiling, and a request above the definition. It does not clamp
+// and it does not substitute a default.
+func admitRequestCeiling(definitionCents, requestCents int64) error {
+	if definitionCents < 1 {
+		return errors.New("definition budget.ceilingCents is required")
 	}
+	if requestCents < 1 {
+		return errors.New("request ceilingCents is required")
+	}
+	if requestCents > definitionCents {
+		return errors.New("request ceilingCents exceeds definition budget.ceilingCents")
+	}
+	return nil
+}
+
+func openWriter(ctx context.Context, in ChainInput) (openedSeat, error) {
+	if err := admitRequestCeiling(in.DefinitionCeiling, in.Ceiling); err != nil {
+		return openedSeat{}, err
+	}
+	if err := requireLivePlan(in); err != nil {
+		return openedSeat{}, err
+	}
+	notePlan(in.Model, in.Title)
 	if err := os.Setenv("FACTORY_ROLE_SOURCE", in.RoleDir); err != nil {
 		return openedSeat{}, err
 	}
@@ -196,13 +243,9 @@ func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 	if err != nil || len(agents) == 0 {
 		return openedSeat{}, fmt.Errorf("agents: %w", err)
 	}
-	goal, goalErr := LoadGoal()
-	if goalErr != nil {
-		return openedSeat{}, goalErr
-	}
 	item, err := in.Store.CreateWorkItem(ctx, store.NewWorkItem{
-		FactoryID: factoryID, Source: store.SourceManual, Title: "DB-backed tenant-isolation tests",
-		Body: goal, Stage: store.StagePlanning,
+		FactoryID: factoryID, Source: store.SourceManual, Title: in.Title,
+		Body: in.Goal, Stage: store.StagePlanning,
 	})
 	if err != nil {
 		return openedSeat{}, err
@@ -226,6 +269,7 @@ func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 	if err != nil {
 		return openedSeat{}, err
 	}
+	noteQueueMint()
 	opened, err := in.Server.OpenNativeTree(ctx, factoryUID, inv.Row.ID, req)
 	if err != nil {
 		return openedSeat{}, fmt.Errorf("open tree: %w", err)
@@ -237,33 +281,40 @@ func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 	if err != nil {
 		return openedSeat{}, fmt.Errorf("claim root: %w", err)
 	}
-	beatriz, err := in.Server.DelegateNative(ctx, factoryUID, opened.RootTaskID, api.NativeDelegateRequest{
-		Assignee: "beatriz-salgado", IdempotencyKey: key + "-beatriz", JoinPolicy: store.JoinFailParent,
-	})
-	if err != nil {
-		return openedSeat{}, fmt.Errorf("delegate beatriz: %w", err)
-	}
-	if _, err := coordination.ClaimActivation(ctx, in.Store, beatriz.ChildID, store.ClaimInput{AgentID: agents[0].ID}); err != nil {
-		return openedSeat{}, err
-	}
-	viktor, err := in.Server.DelegateNative(ctx, factoryUID, beatriz.ChildID, api.NativeDelegateRequest{
-		Assignee: "viktor-halas", IdempotencyKey: key + "-viktor", JoinPolicy: store.JoinFailParent,
-	})
-	if err != nil {
-		return openedSeat{}, fmt.Errorf("delegate viktor: %w", err)
-	}
-	viktorAct, err := coordination.ClaimActivation(ctx, in.Store, viktor.ChildID, store.ClaimInput{AgentID: agents[0].ID})
+	rootName, err := treeRoot(in.Tree)
 	if err != nil {
 		return openedSeat{}, err
 	}
-	if err := setTaskStatus(ctx, in.DSN, viktor.ChildID, store.NativeCompleted); err != nil {
+	writerChain, err := seatsBelow(in.Tree, in.Tree.Implementer, rootName)
+	if err != nil {
 		return openedSeat{}, err
 	}
-	if _, err := in.Server.JoinNative(ctx, factoryUID, beatriz.ChildID); err == nil {
-		return openedSeat{}, fmt.Errorf("beatriz join succeeded without X")
-	}
-	if err := setTaskStatus(ctx, in.DSN, viktor.ChildID, store.NativeRunning); err != nil {
-		return openedSeat{}, err
+	parentTask := opened.RootTaskID
+	var writerTask, writerRun string
+	for i, name := range writerChain {
+		noteDelegate(name)
+		child, err := in.Server.DelegateNative(ctx, factoryUID, parentTask, api.NativeDelegateRequest{
+			Assignee: name, IdempotencyKey: key + "-" + name, JoinPolicy: store.JoinFailParent,
+		})
+		if err != nil {
+			return openedSeat{}, fmt.Errorf("delegate %s: %w", name, err)
+		}
+		act, err := coordination.ClaimActivation(ctx, in.Store, child.ChildID, store.ClaimInput{AgentID: agents[0].ID})
+		if err != nil {
+			return openedSeat{}, err
+		}
+		if i == len(writerChain)-1 {
+			writerTask = child.ChildID
+			writerRun = act.RunID
+			if err := setTaskStatus(ctx, in.DSN, writerTask, store.NativeCompleted); err != nil {
+				return openedSeat{}, err
+			}
+			_, _ = in.Server.JoinNative(ctx, factoryUID, parentTask)
+			if err := setTaskStatus(ctx, in.DSN, writerTask, store.NativeRunning); err != nil {
+				return openedSeat{}, err
+			}
+		}
+		parentTask = child.ChildID
 	}
 	token := "tok-" + strings.ReplaceAll(key, ":", "")
 	var startErr error
@@ -272,7 +323,7 @@ func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		if _, startErr = in.Store.StartExecution(ctx, viktorAct.RunID, "dreaming-worker", hashToken(token)); startErr == nil {
+		if _, startErr = in.Store.StartExecution(ctx, writerRun, "factory-worker", hashToken(token)); startErr == nil {
 			break
 		}
 		if !strings.Contains(startErr.Error(), "queued") {
@@ -281,11 +332,11 @@ func openViktor(ctx context.Context, in ChainInput) (openedSeat, error) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if startErr != nil {
-		return openedSeat{}, fmt.Errorf("start viktor: %w", startErr)
+		return openedSeat{}, fmt.Errorf("start writer: %w", startErr)
 	}
 	return openedSeat{
 		factoryUID: factoryUID, invID: inv.Row.ID, key: key, token: token,
-		viktorRun: viktorAct.RunID, rootTask: opened.RootTaskID, rootRun: rootAct.RunID,
+		writerRun: writerRun, rootTask: opened.RootTaskID, rootRun: rootAct.RunID,
 		agentID: agents[0].ID,
 	}, nil
 }
@@ -299,6 +350,20 @@ func draftOpened(ctx context.Context, dsn, invocationID string) bool {
 	var state string
 	err = conn.QueryRow(ctx, `SELECT state FROM draft_publications WHERE invocation_id = $1`, invocationID).Scan(&state)
 	return err == nil && state == string(store.DraftOpened)
+}
+
+func scopeCeiling(ctx context.Context, dsn, invocationID string) (int64, error) {
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	var ceiling int64
+	err = conn.QueryRow(ctx, `SELECT ceiling_cents FROM budget_scopes WHERE invocation_id = $1 AND kind = 'invocation'`, invocationID).Scan(&ceiling)
+	if err != nil || ceiling < 1 {
+		return 0, errors.New("invocation ceiling is missing")
+	}
+	return ceiling, nil
 }
 
 func spentCents(ctx context.Context, dsn, invocationID string) int64 {
@@ -404,12 +469,12 @@ func apiTree(tree definition.NativeTree, agentID, itemID string, ceiling int64) 
 }
 
 func runSeat(ctx context.Context, in ChainInput, runID, token string, turns int) int {
-	work, err := os.MkdirTemp("", "dreaming-seat-")
+	work, err := os.MkdirTemp("", "factory-seat-")
 	if err != nil {
 		return 1
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	rt, err := os.MkdirTemp("", "dreaming-rt-")
+	rt, err := os.MkdirTemp("", "factory-rt-")
 	if err != nil {
 		return 1
 	}
@@ -419,7 +484,7 @@ func runSeat(ctx context.Context, in ChainInput, runID, token string, turns int)
 		modelKey = "sk-offline-rehearsal"
 	}
 	return harness.Run(ctx, harness.Options{
-		Args: []string{"--task-id", runID, "--model", ModelID},
+		Args: []string{"--task-id", runID, "--model", in.Model},
 		Env: []string{
 			"OPENAI_BASE_URL=" + in.ModelURL,
 			"OPENAI_API_KEY=" + modelKey,
@@ -468,7 +533,7 @@ func evidenceEvent(status, text string) json.RawMessage {
 }
 
 func gitBundle(body string) ([]byte, string, error) {
-	dir, err := os.MkdirTemp("", "dreaming-bundle-")
+	dir, err := os.MkdirTemp("", "factory-bundle-")
 	if err != nil {
 		return nil, "", err
 	}
@@ -476,10 +541,10 @@ func gitBundle(body string) ([]byte, string, error) {
 	if err := git(dir, "init"); err != nil {
 		return nil, "", err
 	}
-	if err := git(dir, "config", "user.email", "dreaming@example.com"); err != nil {
+	if err := git(dir, "config", "user.email", "factory@example.com"); err != nil {
 		return nil, "", err
 	}
-	if err := git(dir, "config", "user.name", "dreaming"); err != nil {
+	if err := git(dir, "config", "user.name", "factory"); err != nil {
 		return nil, "", err
 	}
 	path := filepath.Join(dir, "oracle", "tenant_test.go")

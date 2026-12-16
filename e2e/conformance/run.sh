@@ -18,7 +18,7 @@ scan() {
   fi
   if [[ -n "${RUNNER_TEMP:-}" ]]; then
     case "${dest}" in
-      "${RUNNER_TEMP}/dreaming-src"* | "${RUNNER_TEMP}/role-src"*)
+      "${RUNNER_TEMP}/role-src"*)
         echo "refusing to scan the role checkout as evidence" >&2
         exit 1
         ;;

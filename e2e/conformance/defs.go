@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/polds/factory/internal/definition"
@@ -48,9 +49,16 @@ func ReadDefs(primary, second string) error {
 		{"FACTORY_REF_PREFIX", left.Publish.RefPrefix},
 		{"FACTORY_ISSUE_KEY", left.Publish.IssueKey},
 		{"FACTORY_PRIMARY_NAME", left.Name},
+		{"SECOND_NAME", right.Name},
+		{"PRIMARY_CEILING_CENTS", strconv.FormatInt(left.Budget.CeilingCents, 10)},
+		{"SECOND_CEILING_CENTS", strconv.FormatInt(right.Budget.CeilingCents, 10)},
 		{"ROLE_PIN", leftPins.Commit},
 		{"FACTORY_EVIDENCE_PACKAGE", strings.TrimPrefix(left.Evidence.Package, "./")},
 		{"FACTORY_EVIDENCE_MUTATION", left.Evidence.Mutation},
+		{"PRIMARY_EVIDENCE_PACKAGE", strings.TrimPrefix(left.Evidence.Package, "./")},
+		{"PRIMARY_EVIDENCE_MUTATION", left.Evidence.Mutation},
+		{"SECOND_EVIDENCE_PACKAGE", strings.TrimPrefix(right.Evidence.Package, "./")},
+		{"SECOND_EVIDENCE_MUTATION", right.Evidence.Mutation},
 	}
 	for _, row := range rows {
 		if row[1] == "" || strings.ContainsAny(row[1], "\n\r") {

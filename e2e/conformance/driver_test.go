@@ -137,7 +137,7 @@ func TestFetchCommandsCarryCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := betweenJobs(string(pub), "func PublishFromDir", "\nfunc ")
+	body := betweenJobs(string(pub), "func publishOne", "\nfunc ")
 	if !strings.Contains(body, "fetchPinWithHelper") {
 		t.Fatal("publish does not fetch the pin through the helper")
 	}
