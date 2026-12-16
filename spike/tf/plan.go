@@ -1,0 +1,189 @@
+package tf
+
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+
+// Inputs are operator-supplied. An empty field is missing. Nothing here
+// is filled from a fixture chart, a fixture factory, or a driver constant.
+type Inputs struct {
+	Cluster     string
+	Chart       string
+	ImageTag    string
+	DefA        string
+	DefB        string
+	API         string
+	AdminKey    string
+	KeyA        string
+	KeyB        string
+	GitHubAPI   string
+	GitHubToken string
+}
+
+// layout is the install command plus the two factories read from disk.
+type layout struct {
+	Template []string
+	Install  []string
+	A        Factory
+	B        Factory
+}
+
+type check struct {
+	name string
+	pass bool
+	why  string
+}
+
+// Plan validates every independent input. It does not install and it does
+// not call helm. A failed plan lists every check that could run.
+func Plan(in Inputs) (layout, error) {
+	var rows []check
+	cluster := strings.TrimSpace(in.Cluster)
+	rows = append(rows, present("cluster", cluster))
+
+	chart := strings.TrimSpace(in.Chart)
+	switch {
+	case chart == "":
+		rows = append(rows, check{name: "chart", why: "missing"})
+	case strings.Contains(chart, "ghcr.io/acme"):
+		rows = append(rows, check{name: "chart", why: "ghcr.io/acme"})
+	default:
+		info, err := os.Stat(chart)
+		if err != nil || !info.IsDir() {
+			rows = append(rows, check{name: "chart", why: "missing"})
+		} else {
+			rows = append(rows, check{name: "chart", pass: true})
+		}
+	}
+
+	tag := strings.TrimSpace(in.ImageTag)
+	if tag == "" || strings.EqualFold(tag, "latest") {
+		rows = append(rows, check{name: "image tag", why: "empty or latest"})
+	} else {
+		rows = append(rows, check{name: "image tag", pass: true})
+	}
+
+	a, aRow := loadCheck("definition A", in.DefA)
+	b, bRow := loadCheck("definition B", in.DefB)
+	rows = append(rows, aRow, bRow)
+	if aRow.pass && bRow.pass {
+		if a.Repo == b.Repo {
+			rows = append(rows, check{name: "repos", why: "same repository"})
+		} else {
+			rows = append(rows, check{name: "repos", pass: true})
+		}
+	} else {
+		rows = append(rows, check{name: "repos", why: "missing"})
+	}
+
+	rows = append(rows, present("api", strings.TrimSpace(in.API)))
+	admin := strings.TrimSpace(in.AdminKey)
+	rows = append(rows, present("admin key", admin))
+	rows = append(rows, keyCheck("key A", in.KeyA, admin))
+	rows = append(rows, keyCheck("key B", in.KeyB, admin))
+	if strings.TrimSpace(in.KeyA) != "" && strings.TrimSpace(in.KeyA) == strings.TrimSpace(in.KeyB) {
+		rows = append(rows, check{name: "keys", why: "not distinct"})
+	} else if strings.TrimSpace(in.KeyA) != "" && strings.TrimSpace(in.KeyB) != "" {
+		rows = append(rows, check{name: "keys", pass: true})
+	} else {
+		rows = append(rows, check{name: "keys", why: "missing"})
+	}
+	rows = append(rows, present("github api", strings.TrimSpace(in.GitHubAPI)))
+	token := strings.TrimSpace(in.GitHubToken)
+	switch {
+	case token == "":
+		rows = append(rows, check{name: "github token", why: "missing"})
+	case admin != "" && token == admin:
+		rows = append(rows, check{name: "github token", why: "actor is the admin key"})
+	default:
+		rows = append(rows, check{name: "github token", pass: true})
+	}
+
+	text := formatChecks(rows)
+	for _, row := range rows {
+		if !row.pass {
+			return layout{}, fmt.Errorf("%s", text)
+		}
+	}
+	return layout{
+		Template: helmTemplate(chart, tag),
+		Install:  helmInstall(chart, tag, cluster),
+		A:        a,
+		B:        b,
+	}, nil
+}
+
+func present(name, value string) check {
+	if value == "" {
+		return check{name: name, why: "missing"}
+	}
+	return check{name: name, pass: true}
+}
+
+func keyCheck(name, key, admin string) check {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return check{name: name, why: "missing"}
+	}
+	if admin != "" && key == admin {
+		return check{name: name, why: "actor is the admin key"}
+	}
+	return check{name: name, pass: true}
+}
+
+func loadCheck(name, dir string) (Factory, check) {
+	f, err := loadFactory(dir)
+	if err != nil {
+		return Factory{}, check{name: name, why: err.Error()}
+	}
+	return f, check{name: name, pass: true}
+}
+
+func formatChecks(rows []check) string {
+	var b strings.Builder
+	for _, row := range rows {
+		if row.pass {
+			fmt.Fprintf(&b, "%s PASS\n", row.name)
+			continue
+		}
+		fmt.Fprintf(&b, "%s FAIL %s\n", row.name, row.why)
+	}
+	return b.String()
+}
+
+func helmTemplate(chart, tag string) []string {
+	return []string{
+		"helm", "template", "factory", chart,
+		"--namespace", "factory",
+		"--set", "global.image.tag=" + tag,
+	}
+}
+
+func helmInstall(chart, tag, cluster string) []string {
+	return []string{
+		"helm", "upgrade", "--install", "factory", chart,
+		"--namespace", "factory",
+		"--create-namespace",
+		"--kube-context", cluster,
+		"--set", "global.image.tag=" + tag,
+	}
+}
+
+// InputsFromEnv reads the operator environment. Unset variables stay empty.
+func InputsFromEnv(getenv func(string) string) Inputs {
+	return Inputs{
+		Cluster:     getenv("TF_CLUSTER"),
+		Chart:       getenv("TF_CHART"),
+		ImageTag:    getenv("TF_IMAGE_TAG"),
+		DefA:        getenv("TF_DEFINITION_A"),
+		DefB:        getenv("TF_DEFINITION_B"),
+		API:         getenv("TF_API_BASE"),
+		AdminKey:    getenv("FACTORY_API_KEY"),
+		KeyA:        getenv("TF_KEY_A"),
+		KeyB:        getenv("TF_KEY_B"),
+		GitHubAPI:   getenv("TF_GITHUB_API"),
+		GitHubToken: getenv("TF_GITHUB_TOKEN"),
+	}
+}

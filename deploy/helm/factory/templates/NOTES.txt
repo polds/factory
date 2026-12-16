@@ -25,3 +25,10 @@ worker binary's own Kubernetes startup preflight.
 operator.enabled renders the operator ServiceAccount, Roles, RoleBindings,
 Deployment, Service, and admission webhook. operator.installCRDs does not
 gate this chart's crds/ directory. Helm installs those CRDs on every release.
+
+A fresh cluster installs this chart with global.image.tag set to a pinned
+tag. The chart does not name a repository, an issue key, or a role path.
+Register each factory from its own definition file. spike/tf is the install
+driver: it prints one draft URL per factory and exits non-zero unless every
+pull response is a draft. After both drafts exist it runs the isolation
+checks and prints "tf live PASS" only when every check ran and passed.
