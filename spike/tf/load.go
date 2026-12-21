@@ -1,6 +1,7 @@
 package tf
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -23,13 +24,35 @@ var roleBodyNames = map[string]struct{}{
 // Factory is the slice of a definition the driver is allowed to act on.
 // Repo, issue key, ref prefix, and ceiling come from the file.
 type Factory struct {
-	Name      string
-	Dir       string
-	Repo      string
-	IssueKey  string
-	RefPrefix string
-	Ceiling   int64
-	Files     []File
+	Name       string
+	Dir        string
+	Repo       string
+	IssueKey   string
+	RefPrefix  string
+	Ceiling    int64
+	Files      []File
+	MaxDepth   int
+	AbsDepth   int
+	Commit     string
+	RosterSHA  string
+	RosterBlob string
+	Personas   []Persona
+}
+
+// Persona is one seat on the open. Files carry pins, not role bytes.
+type Persona struct {
+	Name        string
+	ReportsTo   string
+	SpawnableBy []string
+	Role        string
+	Files       []RolePin
+}
+
+// RolePin is one seat file pin from role-pins.json.
+type RolePin struct {
+	Name    string
+	SHA256  string
+	GitBlob string
 }
 
 // File is one definition document. Content is the file bytes, not a role body.
@@ -81,15 +104,98 @@ func loadFactory(dir string) (Factory, error) {
 	if strings.TrimSpace(f.Name) == "" {
 		return Factory{}, fmt.Errorf("name is missing")
 	}
+	personas, commit, rosterSHA, rosterBlob, err := loadPins(dir, f)
+	if err != nil {
+		return Factory{}, err
+	}
+	maxDepth, absDepth := 8, 8
+	if f.Native != nil {
+		if f.Native.Limits.MaxDepth > 0 {
+			maxDepth = f.Native.Limits.MaxDepth
+		}
+		if f.Native.Limits.AbsoluteMaxDepth > 0 {
+			absDepth = f.Native.Limits.AbsoluteMaxDepth
+		}
+	}
 	return Factory{
-		Name:      f.Name,
-		Dir:       dir,
-		Repo:      repo,
-		IssueKey:  f.Publish.IssueKey,
-		RefPrefix: f.Publish.RefPrefix,
-		Ceiling:   f.Budget.CeilingCents,
-		Files:     files,
+		Name:       f.Name,
+		Dir:        dir,
+		Repo:       repo,
+		IssueKey:   f.Publish.IssueKey,
+		RefPrefix:  f.Publish.RefPrefix,
+		Ceiling:    f.Budget.CeilingCents,
+		Files:      files,
+		MaxDepth:   maxDepth,
+		AbsDepth:   absDepth,
+		Commit:     commit,
+		RosterSHA:  rosterSHA,
+		RosterBlob: rosterBlob,
+		Personas:   personas,
 	}, nil
+}
+
+type pinFile struct {
+	Commit string            `json:"commit"`
+	Blobs  map[string]string `json:"blobs"`
+	SHA256 map[string]string `json:"sha256"`
+}
+
+func loadPins(dir string, f definition.Factory) ([]Persona, string, string, string, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "role-pins.json"))
+	if err != nil {
+		return nil, "", "", "", fmt.Errorf("role pins missing")
+	}
+	var pins pinFile
+	if err := json.Unmarshal(raw, &pins); err != nil {
+		return nil, "", "", "", fmt.Errorf("role pins unreadable")
+	}
+	if !hex40(pins.Commit) || f.RoleSource == nil || f.Native == nil || len(f.Native.Seats) == 0 || f.Native.Root == "" {
+		return nil, "", "", "", fmt.Errorf("role pins incomplete")
+	}
+	rosterPath := f.RoleSource.Roster.Path
+	rosterBlob, rosterSHA := pins.Blobs[rosterPath], pins.SHA256[rosterPath]
+	if !hex40(rosterBlob) || !hex64(rosterSHA) {
+		return nil, "", "", "", fmt.Errorf("roster pin missing")
+	}
+	root := f.Native.Root
+	out := make([]Persona, 0, len(f.Native.Seats))
+	for _, seat := range f.Native.Seats {
+		persona := Persona{Name: seat, Role: seat, SpawnableBy: []string{}}
+		if seat != root {
+			persona.ReportsTo = root
+			persona.SpawnableBy = []string{root}
+		}
+		for _, file := range f.RoleSource.Seats.Files {
+			path := strings.ReplaceAll(f.RoleSource.Seats.PathTemplate, "{slug}", seat)
+			path = strings.ReplaceAll(path, "{file}", file)
+			blob, sum := pins.Blobs[path], pins.SHA256[path]
+			if !hex40(blob) || !hex64(sum) {
+				return nil, "", "", "", fmt.Errorf("seat pin missing")
+			}
+			persona.Files = append(persona.Files, RolePin{Name: file, SHA256: sum, GitBlob: blob})
+		}
+		if len(persona.Files) == 0 {
+			return nil, "", "", "", fmt.Errorf("seat pin missing")
+		}
+		out = append(out, persona)
+	}
+	return out, pins.Commit, rosterSHA, rosterBlob, nil
+}
+
+func hex40(s string) bool { return hexLen(s, 40) }
+
+func hex64(s string) bool { return hexLen(s, 64) }
+
+func hexLen(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func oneRepo(repos []definition.Repository) (string, error) {

@@ -230,6 +230,32 @@ func TestNoDriverCeilingConstant(t *testing.T) {
 	}
 }
 
+func TestOpenRejectsMissingHierarchyAndRoster(t *testing.T) {
+	// The fixture is the check: a body the real server rejects must not open.
+	w := &world{mode: "ok", ceilings: map[string][]int64{}, caps: map[string]int64{}, reserved: map[string]int64{}}
+	srv := httptest.NewServer(http.HandlerFunc(w.serve))
+	t.Cleanup(srv.Close)
+	for _, body := range []string{
+		`{"ceilingCents":2500,"publish":{"issueKey":"alpha#1","refPrefix":"factory/draft-"}}`,
+		`{"nativeHierarchy":true,"maxDepth":8,"absoluteMaxDepth":8,"delegation":"direct_manager","personas":[],"ceilingCents":2500}`,
+	} {
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/factory/alpha/invocations/inv-alpha/native-tree", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer key-alpha")
+		res, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode < 400 {
+			t.Fatalf("accepted %s: %d %s", body, res.StatusCode, got)
+		}
+	}
+}
+
 func TestForbiddenPublishCalls(t *testing.T) {
 	for _, raw := range []string{
 		"https://example.test/repos/a/b/pulls/1/merge",
@@ -269,7 +295,7 @@ func TestDraftPairPrintsLivePass(t *testing.T) {
 	}
 	assertCeilings(t, world, "alpha", 2501, 2500)
 	assertCeilings(t, world, "beta", 2501, 2500)
-	if world.sawRepo || world.sawForbidden || world.adminOnCrossRead || world.scopedOnBudget || world.wrongAuth {
+	if world.sawRepo || world.sawForbidden || world.adminOnCrossRead || world.scopedOnBudget || world.wrongAuth || !world.sawPin || world.sawBytes {
 		t.Fatalf("%+v", world.flags())
 	}
 }
@@ -397,6 +423,8 @@ type world struct {
 	adminOnCrossRead bool
 	scopedOnBudget   bool
 	wrongAuth        bool
+	sawPin           bool
+	sawBytes         bool
 }
 
 func (w *world) flags() map[string]bool {
@@ -404,6 +432,8 @@ func (w *world) flags() map[string]bool {
 		"repo": w.sawRepo, "forbidden": w.sawForbidden,
 		"adminCross": w.adminOnCrossRead, "scopedBudget": w.scopedOnBudget,
 		"wrongAuth": w.wrongAuth,
+		"pin":       w.sawPin,
+		"bytes":     w.sawBytes,
 	}
 }
 
@@ -542,12 +572,42 @@ func (w *world) native(rw http.ResponseWriter, path, key string, body []byte) {
 		w.wrongAuth = true
 	}
 	var posted struct {
-		Ceiling int64          `json:"ceilingCents"`
-		Publish map[string]any `json:"publish"`
+		Ceiling          int64            `json:"ceilingCents"`
+		Publish          map[string]any   `json:"publish"`
+		NativeHierarchy  bool             `json:"nativeHierarchy"`
+		MaxDepth         int              `json:"maxDepth"`
+		AbsoluteMaxDepth int              `json:"absoluteMaxDepth"`
+		Delegation       string           `json:"delegation"`
+		Personas         []map[string]any `json:"personas"`
 	}
 	_ = json.Unmarshal(body, &posted)
 	if _, ok := posted.Publish["repo"]; ok {
 		w.sawRepo = true
+	}
+	// Same rejections as factoryd: hierarchy off, then an empty roster.
+	if !posted.NativeHierarchy {
+		http.Error(rw, `{"error":"native hierarchy is off"}`, http.StatusBadRequest)
+		return
+	}
+	if len(posted.Personas) == 0 {
+		http.Error(rw, `{"error":"empty roster"}`, http.StatusBadRequest)
+		return
+	}
+	if posted.MaxDepth < 1 || posted.AbsoluteMaxDepth < 1 || posted.Delegation != "direct_manager" {
+		http.Error(rw, `{"error":"native tree"}`, http.StatusBadRequest)
+		return
+	}
+	for _, persona := range posted.Personas {
+		files, _ := persona["files"].([]any)
+		for _, raw := range files {
+			file, _ := raw.(map[string]any)
+			if blob, _ := file["gitBlob"].(string); blob != "" {
+				w.sawPin = true
+			}
+			if bytes, _ := file["bytes"].(string); bytes != "" {
+				w.sawBytes = true
+			}
+		}
 	}
 	w.ceilings[name] = append(w.ceilings[name], posted.Ceiling)
 	if w.mode == "raised" {

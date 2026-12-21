@@ -208,8 +208,36 @@ func treeBody(f Factory, ceiling int64) ([]byte, error) {
 	if ceiling < 1 {
 		return nil, fmt.Errorf("%s: ceiling is missing", f.Name)
 	}
+	if len(f.Personas) == 0 || f.MaxDepth < 1 || f.AbsDepth < 1 {
+		return nil, fmt.Errorf("%s: native tree is missing", f.Name)
+	}
+	personas := make([]map[string]any, 0, len(f.Personas))
+	for _, persona := range f.Personas {
+		files := make([]map[string]string, 0, len(persona.Files))
+		for _, file := range persona.Files {
+			// Pins only. Role bytes stay out of the open body.
+			files = append(files, map[string]string{
+				"name": file.Name, "sha256": file.SHA256, "gitBlob": file.GitBlob,
+			})
+		}
+		personas = append(personas, map[string]any{
+			"name": persona.Name, "reportsTo": persona.ReportsTo,
+			"spawnableBy": persona.SpawnableBy, "role": persona.Role, "files": files,
+		})
+	}
 	return json.Marshal(map[string]any{
-		"ceilingCents": ceiling,
+		"personas":              personas,
+		"maxDepth":              f.MaxDepth,
+		"absoluteMaxDepth":      f.AbsDepth,
+		"allowAncestorShortcut": false,
+		"delegation":            "direct_manager",
+		"synthetic":             true,
+		"nativeHierarchy":       true,
+		"ceilingCents":          ceiling,
+		"sourceCommit":          f.Commit,
+		"rosterSha256":          f.RosterSHA,
+		"rosterGitBlob":         f.RosterBlob,
+		"bundleMode":            "role_files",
 		"publish": map[string]string{
 			"issueKey":  f.IssueKey,
 			"refPrefix": f.RefPrefix,
