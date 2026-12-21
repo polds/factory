@@ -1,0 +1,15 @@
+{
+  "blobs": {
+    "roles/lead/ROLE.md": "0123456789abcdef0123456789abcdef01234567",
+    "roles/worker/ROLE.md": "89abcdef0123456789abcdef0123456789abcdef",
+    "roles/reviewer/ROLE.md": "abcdef0123456789abcdef0123456789abcdef01",
+    "roster.yaml": "fedcba9876543210fedcba9876543210fedcba98"
+  },
+  "sha256": {
+    "roles/lead/ROLE.md": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "roles/worker/ROLE.md": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "roles/reviewer/ROLE.md": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "roster.yaml": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  },
+  "commit": "00112233445566778899aabbccddeeff00112233"
+}

@@ -410,6 +410,39 @@ Shipped behavior where it differs from the sketch above:
   `terminationGracePeriodSeconds: 600` is the pod grace described above, not a
   600s process drain.
 
+### Fresh-cluster install
+
+Install this chart on a new cluster with `global.image.tag` set to a pinned
+tag. An empty tag or `latest` still fails the render, and the chart does not
+name a repository, an issue key, or a role path. The operator supplies two
+definition directories and a local role checkout for each factory. Each
+factory's repository, issue key, ref prefix, and `budget.ceilingCents` are
+read from those files. The open body is loaded from the checkout and the
+pins. A missing checkout, or pins that do not match it, fails before helm.
+
+`MODE=live ./spike/tf/run.sh` is that install. It refuses to run when the
+cluster, the chart directory, the image tag, the values file, either
+definition, either role checkout, the draft wait, or either factory key is
+missing, and it does not fill those in from a fixture. `TF_VALUES` is the
+operator values file. It sets the real hostnames, secret names, and
+`FACTORY_GITHUB_TOKEN_MODE=app`. A render that still contains a chart
+placeholder host, bucket, or image does not install. Helm waits for the
+release, and the driver
+waits for the rollout, before it opens a tree. After the open it activates
+the root task and polls for the draft until the operator wait expires. The
+driver prints one `draft <url>` line for each pull request. A response that
+is not a draft, or a response with no URL, exits non-zero. The driver does
+not merge, mark ready, label, review, or comment.
+
+After both drafts exist, the same driver checks that each factory-scoped key
+gets an empty 404 on the other factory's run, role-byte route, and secrets
+route, and that a reserve against the other factory leaves that factory's
+spent and reserved cents unchanged. It prints `tf live PASS` only when every
+one of those checks ran and passed. A skipped check exits non-zero and does
+not print that line. `FACTORY_API_KEY` is the admin key used to register
+definitions. It is not the isolation actor. The live install is not part of
+CI.
+
 ## Factory secrets
 
 Factory secret values are not a process-wide `FACTORY_SECRET_<NAME>` map. The env key is `FACTORY_SECRET_<factoryID>__<NAME>`. The Helm Secret data key is `<factoryID>.<NAME>`. A slash is not a valid Secret key.
