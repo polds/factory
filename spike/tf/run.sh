@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # TF-4 and TF-5 install driver.
 # MODE=offline runs the fixture tests. It does not install a cluster.
-# MODE=live is the orchestrator run. Missing inputs exit non-zero
-# before helm, and this script does not start a local cluster.
+# MODE=live is the orchestrator run. Missing inputs, including TF_VALUES,
+# exit non-zero before helm, and this script does not start a local cluster.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

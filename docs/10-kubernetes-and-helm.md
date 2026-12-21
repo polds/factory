@@ -421,10 +421,13 @@ read from those files. The open body is loaded from the checkout and the
 pins. A missing checkout, or pins that do not match it, fails before helm.
 
 `MODE=live ./spike/tf/run.sh` is that install. It refuses to run when the
-cluster, the chart directory, the image tag, either definition, either role
-checkout, the draft wait, or either factory key is missing, and it does not
-fill those in from a fixture. A second factory requires
-`FACTORY_GITHUB_TOKEN_MODE=app`. Helm waits for the release, and the driver
+cluster, the chart directory, the image tag, the values file, either
+definition, either role checkout, the draft wait, or either factory key is
+missing, and it does not fill those in from a fixture. `TF_VALUES` is the
+operator values file. It sets the real hostnames, secret names, and
+`FACTORY_GITHUB_TOKEN_MODE=app`. A render that still contains a chart
+placeholder host, bucket, or image does not install. Helm waits for the
+release, and the driver
 waits for the rollout, before it opens a tree. After the open it activates
 the root task and polls for the draft until the operator wait expires. The
 driver prints one `draft <url>` line for each pull request. A response that

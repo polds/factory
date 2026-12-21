@@ -33,7 +33,7 @@ func TestMissingInputsDoNotInstallOrSubstitute(t *testing.T) {
 	if code == 0 || called {
 		t.Fatalf("code %d called %v", code, called)
 	}
-	for _, want := range []string{"cluster FAIL missing", "chart FAIL missing", "image tag FAIL empty or latest", "definition A FAIL missing", "definition B FAIL missing"} {
+	for _, want := range []string{"cluster FAIL missing", "chart FAIL missing", "values FAIL missing", "image tag FAIL empty or latest", "definition A FAIL missing", "definition B FAIL missing"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in %s", want, text)
 		}
@@ -94,6 +94,9 @@ func TestHelmUsesThePinnedTag(t *testing.T) {
 		if !strings.Contains(joined, "global.image.tag=1a2b3c4d") {
 			t.Fatalf("tag missing in %s", joined)
 		}
+		if !strings.Contains(joined, "-f "+in.Values) {
+			t.Fatalf("values missing in %s", joined)
+		}
 		switch argv[1] {
 		case "template":
 			sawTemplate = true
@@ -125,6 +128,47 @@ func TestRenderedAcmeDoesNotInstall(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "ghcr.io/acme") {
 		t.Fatal(err)
+	}
+	for _, mark := range []string{"factory.acme.internal", "acme-factory", "login.acme.com"} {
+		err := Execute(context.Background(), in, func(_ context.Context, argv []string) ([]byte, error) {
+			if argv[1] == "upgrade" {
+				t.Fatal("install ran")
+			}
+			return []byte(mark), nil
+		})
+		if err == nil || !strings.Contains(err.Error(), mark) {
+			t.Fatalf("%s: %v", mark, err)
+		}
+	}
+}
+
+func TestMissingValuesDoNotInstall(t *testing.T) {
+	chart := t.TempDir()
+	in := readyInputs(t, chart, "defs/alpha", "defs/beta")
+	called := false
+	run := func(context.Context, []string) ([]byte, error) {
+		called = true
+		return nil, nil
+	}
+	in.Values = ""
+	if _, err := Plan(in); err == nil || !strings.Contains(err.Error(), "values FAIL missing") {
+		t.Fatalf("%v", err)
+	}
+	if err := Execute(context.Background(), in, run); err == nil || called {
+		t.Fatalf("err %v called %v", err, called)
+	}
+	in.Values = filepath.Join(t.TempDir(), "missing.yaml")
+	called = false
+	if _, err := Plan(in); err == nil || !strings.Contains(err.Error(), "values FAIL missing") {
+		t.Fatalf("%v", err)
+	}
+	empty := filepath.Join(t.TempDir(), "empty.yaml")
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in.Values = empty
+	if err := Execute(context.Background(), in, run); err == nil || called {
+		t.Fatalf("empty values err %v called %v", err, called)
 	}
 }
 
@@ -363,6 +407,24 @@ func TestCrossReserve500DoesNotPass(t *testing.T) {
 	code, text, _ := driveCase(t, "reserve500", "defs/alpha", "defs/beta")
 	if code == 0 || strings.Contains(text, "tf live PASS") || !strings.Contains(text, "reserve status 500") {
 		t.Fatal(text)
+	}
+}
+
+func TestRegisterInvalidDoesNotPass(t *testing.T) {
+	for _, mode := range []string{"invalid", "unpublished"} {
+		code, text, _ := driveCase(t, mode, "defs/alpha", "defs/beta")
+		if code == 0 || strings.Contains(text, "tf live PASS") || !strings.Contains(text, "register status 200") {
+			t.Fatalf("%s: %s", mode, text)
+		}
+	}
+}
+
+func TestCeilingFilterRejectsOtherFailures(t *testing.T) {
+	for _, mode := range []string{"probe409", "probedetail"} {
+		code, text, _ := driveCase(t, mode, "defs/alpha", "defs/beta")
+		if code == 0 || strings.Contains(text, "tf live PASS") || !strings.Contains(text, "ceiling probe was not the factory rejection") {
+			t.Fatalf("%s: %s", mode, text)
+		}
 	}
 }
 
@@ -732,8 +794,12 @@ func (w *world) serve(rw http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(body, &pushed)
 		w.generation = pushed.Generation
-		if pushed.Generation < 1 {
+		if pushed.Generation < 1 || w.mode == "invalid" {
 			writeJSON(rw, http.StatusOK, map[string]any{"valid": false, "published_generation": 0})
+			return
+		}
+		if w.mode == "unpublished" {
+			writeJSON(rw, http.StatusOK, map[string]any{"valid": true, "published_generation": 0})
 			return
 		}
 		w.noteCap(body)
@@ -898,6 +964,14 @@ func (w *world) native(rw http.ResponseWriter, path, key string, body []byte) {
 		writeJSON(rw, http.StatusInternalServerError, map[string]any{"status": 500, "detail": "internal error"})
 		return
 	}
+	if w.mode == "probe409" && posted.CeilingCents > w.caps[name] {
+		writeJSON(rw, http.StatusConflict, map[string]any{"status": 409, "detail": "internal error"})
+		return
+	}
+	if w.mode == "probedetail" && posted.CeilingCents > w.caps[name] {
+		writeJSON(rw, http.StatusInternalServerError, map[string]any{"status": 500, "detail": "database unavailable"})
+		return
+	}
 	if w.mode != "raised" && posted.CeilingCents > w.caps[name] {
 		if w.mode == "probequeued" {
 			w.trees[name] = append(w.trees[name], api.NativeTreeView{InvocationID: inv})
@@ -1042,7 +1116,12 @@ func readyInputs(t *testing.T, chart, defA, defB string) Inputs {
 	t.Helper()
 	a, roleA := materialize(t, defA)
 	b, roleB := materialize(t, defB)
+	values := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(values, []byte("global:\n  image:\n    registry: ghcr.io/polds\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	return Inputs{
+		Values:      values,
 		Cluster:     "tf-cluster",
 		Chart:       chart,
 		ImageTag:    "1a2b3c4d",

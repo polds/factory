@@ -24,6 +24,7 @@ type Inputs struct {
 	RoleA       string
 	RoleB       string
 	DraftWait   string
+	Values      string
 }
 
 // layout is the install command plus the two factories read from disk.
@@ -61,6 +62,9 @@ func Plan(in Inputs) (layout, error) {
 			rows = append(rows, check{name: "chart", pass: true})
 		}
 	}
+
+	values := strings.TrimSpace(in.Values)
+	rows = append(rows, valuesCheck(values))
 
 	tag := strings.TrimSpace(in.ImageTag)
 	if tag == "" || strings.EqualFold(tag, "latest") {
@@ -119,11 +123,27 @@ func Plan(in Inputs) (layout, error) {
 		}
 	}
 	return layout{
-		Template: helmTemplate(chart, tag),
-		Install:  helmInstall(chart, tag, cluster),
+		Template: helmTemplate(chart, tag, values),
+		Install:  helmInstall(chart, tag, cluster, values),
 		A:        a,
 		B:        b,
 	}, nil
+}
+
+func valuesCheck(path string) check {
+	if path == "" {
+		return check{name: "values", why: "missing"}
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return check{name: "values", why: "missing"}
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return check{name: "values", why: "missing"}
+	}
+	_ = file.Close()
+	return check{name: "values", pass: true}
 }
 
 func present(name, value string) check {
@@ -176,21 +196,23 @@ func formatChecks(rows []check) string {
 	return b.String()
 }
 
-func helmTemplate(chart, tag string) []string {
+func helmTemplate(chart, tag, values string) []string {
 	return []string{
 		"helm", "template", "factory", chart,
 		"--namespace", "factory",
+		"-f", values,
 		"--set", "global.image.tag=" + tag,
 	}
 }
 
-func helmInstall(chart, tag, cluster string) []string {
+func helmInstall(chart, tag, cluster, values string) []string {
 	return []string{
 		"helm", "upgrade", "--install", "factory", chart,
 		"--namespace", "factory",
 		"--create-namespace",
 		"--kube-context", cluster,
 		"--wait",
+		"-f", values,
 		"--set", "global.image.tag=" + tag,
 	}
 }
@@ -212,5 +234,6 @@ func InputsFromEnv(getenv func(string) string) Inputs {
 		RoleA:       getenv("TF_ROLE_A"),
 		RoleB:       getenv("TF_ROLE_B"),
 		DraftWait:   getenv("TF_DRAFT_WAIT"),
+		Values:      getenv("TF_VALUES"),
 	}
 }

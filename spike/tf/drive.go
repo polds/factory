@@ -20,6 +20,15 @@ const crossChargeCents int64 = 1
 
 var slugRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
+func acmePlaceholder(rendered []byte) string {
+	for _, mark := range []string{"ghcr.io/acme", "factory.acme.internal", "acme-factory", "login.acme.com"} {
+		if bytes.Contains(rendered, []byte(mark)) {
+			return mark
+		}
+	}
+	return ""
+}
+
 // Exec runs one argv. The first element is the program.
 type Exec func(ctx context.Context, argv []string) ([]byte, error)
 
@@ -37,8 +46,8 @@ func Execute(ctx context.Context, in Inputs, run Exec) error {
 	if err != nil {
 		return fmt.Errorf("helm template: %s", clip(string(rendered), 200))
 	}
-	if bytes.Contains(rendered, []byte("ghcr.io/acme")) {
-		return fmt.Errorf("rendered chart contains ghcr.io/acme")
+	if placeholder := acmePlaceholder(rendered); placeholder != "" {
+		return fmt.Errorf("rendered chart contains %s", placeholder)
 	}
 	installed, err := run(ctx, plan.Install)
 	if err != nil {
