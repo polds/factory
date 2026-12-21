@@ -209,6 +209,7 @@ GET    /factory/{uid}
 PATCH  /factory/{uid}
 GET    /factory/{uid}/definition            current applied tree + git sha
 PUT    /factory/{name}/definition           publish an API-backed tree (M7)
+GET    /factory/{name}/budget               factory ceilingCents, spentCents, reservedCents
 POST   /factory/{uid}/definition:validate   dry-run a tree, returns per-file diagnostics
 POST   /factory/{uid}/definition:apply      apply atomically
 GET    /factory-files/schemas               supported versions + current
@@ -226,6 +227,14 @@ returns 409 `factory definition is git-backed` and writes nothing. An invalid
 tree returns 200 with `valid: false` and the generation that is still serving.
 `factoryctl definition push` calls this route. The operator is the writer in
 CRD mode.
+
+**Factory budget read.** `GET /api/v1/factory/{name}/budget` returns 200 JSON
+`{"ceilingCents","spentCents","reservedCents"}` from the factory's
+`factory_budgets` row (`scope_key` empty). The deployment admin key may read
+any factory. A factory-scoped key may read its own factory; the same key on
+another factory is an empty 404. No key or a bad key is 401. An unknown
+factory is 404. A factory with no budget row is 404: the handler does not
+invent a ceiling from the definition. The route is read-only.
 
 ### Work items and runs
 

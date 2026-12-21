@@ -83,7 +83,7 @@ func (h *handler) permitScoped(w http.ResponseWriter, r *http.Request, actor sco
 	if !h.permitResource(w, r, actor) {
 		return false
 	}
-	if r.PathValue("uid") != "" && h.pathFactory(r) != actor.factoryID {
+	if factoryPathValue(r) != "" && h.pathFactory(r) != actor.factoryID {
 		if r.Method == http.MethodGet {
 			w.WriteHeader(http.StatusNotFound)
 			return false
@@ -180,12 +180,16 @@ func (h *handler) allowFactory(w http.ResponseWriter, r *http.Request, actor sco
 	return false
 }
 
-func (h *handler) pathFactory(r *http.Request) string {
+func factoryPathValue(r *http.Request) string {
 	uid := strings.TrimSpace(r.PathValue("uid"))
-	if uid == "" {
-		uid = strings.TrimSpace(r.PathValue("name"))
+	if uid != "" {
+		return uid
 	}
-	return h.canonicalFactory(r, uid)
+	return strings.TrimSpace(r.PathValue("name"))
+}
+
+func (h *handler) pathFactory(r *http.Request) string {
+	return h.canonicalFactory(r, factoryPathValue(r))
 }
 
 func (h *handler) canonicalFactory(r *http.Request, nameOrID string) string {
