@@ -100,6 +100,10 @@ func TestFactoryBudgetRouteReadsAndIsolatesSpend(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("reserve %d %s", status, raw)
 	}
+	var reserved api.NativeReservation
+	if err := json.Unmarshal(raw, &reserved); err != nil || reserved.ID == "" {
+		t.Fatalf("reserve body %s err %v", raw, err)
+	}
 
 	afterA := getBudget(t, env, env.apiKey, "alpha", http.StatusOK)
 	afterB := getBudget(t, env, env.apiKey, "beta", http.StatusOK)
@@ -109,14 +113,52 @@ func TestFactoryBudgetRouteReadsAndIsolatesSpend(t *testing.T) {
 	if afterB != adminB {
 		t.Fatalf("beta changed after alpha reserve: %+v want %+v", afterB, adminB)
 	}
+
+	settleBody := fmt.Sprintf(`{"reservationId":%q,"callId":"budget-call","attemptId":"1","cents":15}`, reserved.ID)
+	status, raw = env.authed(t, http.MethodPost, "/api/v1/factory/"+alpha.ID+"/invocations/"+inv.Row.ID+"/budget/settle", settleBody)
+	if status != http.StatusOK {
+		t.Fatalf("settle %d %s", status, raw)
+	}
+
+	spentA := getBudget(t, env, env.apiKey, "alpha", http.StatusOK)
+	spentB := getBudget(t, env, env.apiKey, "beta", http.StatusOK)
+	if spentA.SpentCents != 15 || spentA.ReservedCents != 0 || spentA.CeilingCents != 1800 {
+		t.Fatalf("alpha after settle %+v", spentA)
+	}
+	if spentB != adminB {
+		t.Fatalf("beta changed after alpha settle: %+v want %+v", spentB, adminB)
+	}
 }
 
 func TestFactoryBudgetRouteMissingRowIs404(t *testing.T) {
 	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
 		t.Skip("FACTORY_TEST_DATABASE_URL unset")
 	}
-	env := boot(t, bootOpts{})
-	status, body := budgetDo(t, env, env.apiKey, http.MethodGet, "/api/v1/factory/m2/budget")
+	env := boot(t, bootOpts{
+		definition: func(t *testing.T) string { return t.TempDir() },
+		configure: func(cfg *Config) {
+			cfg.DefinitionSource = "api"
+			appMode(t)(cfg)
+		},
+	})
+	pushBudgetFactory(t, env, "alpha", 1800)
+	known := getBudget(t, env, env.apiKey, "alpha", http.StatusOK)
+	if known.CeilingCents != 1800 || known.SpentCents != 0 || known.ReservedCents != 0 {
+		t.Fatalf("known factory %+v", known)
+	}
+
+	files := namedFactoryFiles("nobudget", "nobudget")
+	got, err := env.factoryClient().PushDefinition(context.Background(), "nobudget", api.DefinitionPushRequest{
+		Generation: 1,
+		Files:      files,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Valid || got.PublishedGeneration != 1 {
+		t.Fatalf("push nobudget %+v", got)
+	}
+	status, body := budgetDo(t, env, env.apiKey, http.MethodGet, "/api/v1/factory/nobudget/budget")
 	if status != http.StatusNotFound {
 		t.Fatalf("missing row status %d body %s", status, body)
 	}

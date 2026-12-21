@@ -77,9 +77,6 @@ func TestFactoryBudgetScopedKeyOnOtherFactoryIsEmpty404(t *testing.T) {
 	if res.status != http.StatusNotFound || len(res.body) != 0 {
 		t.Fatalf("status %d body %q", res.status, res.body)
 	}
-	if containsBudgetLeak(res.body) {
-		t.Fatalf("leaked budget %s", res.body)
-	}
 }
 
 func TestFactoryBudgetMissingKeyIs401(t *testing.T) {
@@ -101,7 +98,13 @@ func TestFactoryBudgetMissingKeyIs401(t *testing.T) {
 func TestFactoryBudgetUnknownFactoryIs404(t *testing.T) {
 	h := NewHandler(newBudgetBackend(), testAPIKey, nil)
 
-	res := call(t, h, http.MethodGet, "/api/v1/factory/missing/budget", "", apiHeaders())
+	res := call(t, h, http.MethodGet, "/api/v1/factory/a/budget", "", apiHeaders())
+	got := decode[FactoryBudget](t, res, http.StatusOK)
+	if got.CeilingCents != 1800 || got.SpentCents != 40 || got.ReservedCents != 15 {
+		t.Fatalf("known factory %+v", got)
+	}
+
+	res = call(t, h, http.MethodGet, "/api/v1/factory/missing/budget", "", apiHeaders())
 	if res.status != http.StatusNotFound {
 		t.Fatalf("status %d body %s", res.status, res.body)
 	}
@@ -113,7 +116,13 @@ func TestFactoryBudgetMissingRowIs404(t *testing.T) {
 	delete(backend.budgets, "fac_a")
 	h := NewHandler(backend, testAPIKey, nil)
 
-	res := call(t, h, http.MethodGet, "/api/v1/factory/a/budget", "", apiHeaders())
+	res := call(t, h, http.MethodGet, "/api/v1/factory/b/budget", "", apiHeaders())
+	got := decode[FactoryBudget](t, res, http.StatusOK)
+	if got.CeilingCents != 900 || got.SpentCents != 7 || got.ReservedCents != 3 {
+		t.Fatalf("known factory %+v", got)
+	}
+
+	res = call(t, h, http.MethodGet, "/api/v1/factory/a/budget", "", apiHeaders())
 	if res.status != http.StatusNotFound {
 		t.Fatalf("status %d body %s", res.status, res.body)
 	}
@@ -135,9 +144,4 @@ func TestFactoryBudgetJSONFieldNames(t *testing.T) {
 			t.Fatalf("missing %s in %s", key, res.body)
 		}
 	}
-}
-
-func containsBudgetLeak(body []byte) bool {
-	s := string(body)
-	return json.Valid(body) && (len(s) > 0)
 }

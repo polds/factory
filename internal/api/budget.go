@@ -29,9 +29,6 @@ func (h *handler) handleGetFactoryBudget(w http.ResponseWriter, r *http.Request)
 	}
 	name := strings.TrimSpace(r.PathValue("name"))
 	if name == "" {
-		name = strings.TrimSpace(r.PathValue("uid"))
-	}
-	if name == "" {
 		writeProblem(w, http.StatusBadRequest, "factory name is required")
 		return
 	}
