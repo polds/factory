@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // Inputs are operator-supplied. An empty field is missing. Nothing here
@@ -20,6 +21,9 @@ type Inputs struct {
 	KeyB        string
 	GitHubAPI   string
 	GitHubToken string
+	RoleA       string
+	RoleB       string
+	DraftWait   string
 }
 
 // layout is the install command plus the two factories read from disk.
@@ -65,8 +69,8 @@ func Plan(in Inputs) (layout, error) {
 		rows = append(rows, check{name: "image tag", pass: true})
 	}
 
-	a, aRow := loadCheck("definition A", in.DefA)
-	b, bRow := loadCheck("definition B", in.DefB)
+	a, aRow := loadCheck("definition A", in.DefA, in.RoleA)
+	b, bRow := loadCheck("definition B", in.DefB, in.RoleB)
 	rows = append(rows, aRow, bRow)
 	if aRow.pass && bRow.pass {
 		if a.Repo == b.Repo {
@@ -89,6 +93,13 @@ func Plan(in Inputs) (layout, error) {
 		rows = append(rows, check{name: "keys", pass: true})
 	} else {
 		rows = append(rows, check{name: "keys", why: "missing"})
+	}
+	rows = append(rows, present("role A", strings.TrimSpace(in.RoleA)))
+	rows = append(rows, present("role B", strings.TrimSpace(in.RoleB)))
+	if _, err := waitDuration(in.DraftWait); err != nil {
+		rows = append(rows, check{name: "draft wait", why: "missing"})
+	} else {
+		rows = append(rows, check{name: "draft wait", pass: true})
 	}
 	rows = append(rows, present("github api", strings.TrimSpace(in.GitHubAPI)))
 	token := strings.TrimSpace(in.GitHubToken)
@@ -133,12 +144,24 @@ func keyCheck(name, key, admin string) check {
 	return check{name: name, pass: true}
 }
 
-func loadCheck(name, dir string) (Factory, check) {
-	f, err := loadFactory(dir)
+func loadCheck(name, dir, roleDir string) (Factory, check) {
+	f, err := loadFactory(dir, roleDir)
 	if err != nil {
 		return Factory{}, check{name: name, why: err.Error()}
 	}
 	return f, check{name: name, pass: true}
+}
+
+func waitDuration(raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, fmt.Errorf("missing")
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("missing")
+	}
+	return d, nil
 }
 
 func formatChecks(rows []check) string {
@@ -167,6 +190,7 @@ func helmInstall(chart, tag, cluster string) []string {
 		"--namespace", "factory",
 		"--create-namespace",
 		"--kube-context", cluster,
+		"--wait",
 		"--set", "global.image.tag=" + tag,
 	}
 }
@@ -185,5 +209,8 @@ func InputsFromEnv(getenv func(string) string) Inputs {
 		KeyB:        getenv("TF_KEY_B"),
 		GitHubAPI:   getenv("TF_GITHUB_API"),
 		GitHubToken: getenv("TF_GITHUB_TOKEN"),
+		RoleA:       getenv("TF_ROLE_A"),
+		RoleB:       getenv("TF_ROLE_B"),
+		DraftWait:   getenv("TF_DRAFT_WAIT"),
 	}
 }

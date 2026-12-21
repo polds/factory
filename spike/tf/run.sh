@@ -16,6 +16,7 @@ case "${mode}" in
   live)
     cd "${root}"
     go run ./spike/tf/cmd/tf-driver
+    kubectl --context "${TF_CLUSTER}" --namespace factory rollout status deployment --timeout "${TF_DRAFT_WAIT}"
     ;;
   *)
     printf 'MODE must be offline or live\n' >&2

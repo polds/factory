@@ -3,17 +3,25 @@ package tf
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/polds/factory/internal/api"
+	"github.com/polds/factory/internal/definition"
 )
 
 func TestMissingInputsDoNotInstallOrSubstitute(t *testing.T) {
@@ -231,15 +239,42 @@ func TestNoDriverCeilingConstant(t *testing.T) {
 }
 
 func TestOpenRejectsMissingHierarchyAndRoster(t *testing.T) {
-	// The fixture is the check: a body the real server rejects must not open.
-	w := &world{mode: "ok", ceilings: map[string][]int64{}, caps: map[string]int64{}, reserved: map[string]int64{}}
+	in := readyInputs(t, t.TempDir(), "defs/alpha", "defs/beta")
+	plan, err := Plan(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newWorld("ok")
+	w.attach(plan)
 	srv := httptest.NewServer(http.HandlerFunc(w.serve))
 	t.Cleanup(srv.Close)
-	for _, body := range []string{
-		`{"ceilingCents":2500,"publish":{"issueKey":"alpha#1","refPrefix":"factory/draft-"}}`,
-		`{"nativeHierarchy":true,"maxDepth":8,"absoluteMaxDepth":8,"delegation":"direct_manager","personas":[],"ceilingCents":2500}`,
+	good, err := treeBody(plan.A, plan.A.Ceiling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var posted map[string]any
+	if err := json.Unmarshal(good, &posted); err != nil {
+		t.Fatal(err)
+	}
+	posted["nativeHierarchy"] = false
+	off, err := json.Marshal(posted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	posted["nativeHierarchy"] = true
+	posted["personas"] = []any{}
+	empty, err := json.Marshal(posted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		body string
+		want string
+	}{
+		{string(off), "native hierarchy is off"},
+		{string(empty), "empty roster"},
 	} {
-		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/factory/alpha/invocations/inv-alpha/native-tree", strings.NewReader(body))
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/factory/alpha/invocations/inv-alpha/native-tree", strings.NewReader(tc.body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,9 +285,112 @@ func TestOpenRejectsMissingHierarchyAndRoster(t *testing.T) {
 		}
 		got, _ := io.ReadAll(res.Body)
 		_ = res.Body.Close()
-		if res.StatusCode < 400 {
-			t.Fatalf("accepted %s: %d %s", body, res.StatusCode, got)
+		if res.StatusCode < 400 || !strings.Contains(string(got), tc.want) {
+			t.Fatalf("want %q got %d %s", tc.want, res.StatusCode, got)
 		}
+	}
+}
+
+func TestAttestRejectsMissingRoleBytes(t *testing.T) {
+	in := readyInputs(t, t.TempDir(), "defs/alpha", "defs/beta")
+	plan, err := Plan(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newWorld("ok")
+	w.attach(plan)
+	srv := httptest.NewServer(http.HandlerFunc(w.serve))
+	t.Cleanup(srv.Close)
+	body, err := treeBody(plan.A, plan.A.Ceiling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var posted map[string]any
+	if err := json.Unmarshal(body, &posted); err != nil {
+		t.Fatal(err)
+	}
+	personas, _ := posted["personas"].([]any)
+	for _, raw := range personas {
+		persona, _ := raw.(map[string]any)
+		files, _ := persona["files"].([]any)
+		for _, fileRaw := range files {
+			file, _ := fileRaw.(map[string]any)
+			delete(file, "bytes")
+		}
+	}
+	stripped, err := json.Marshal(posted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/factory/alpha/invocations/inv-alpha/native-tree", bytes.NewReader(stripped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer key-alpha")
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode < 400 || !strings.Contains(string(got), "byte mismatch") {
+		t.Fatalf("attest %d %s", res.StatusCode, got)
+	}
+}
+
+func TestDraftAppearsAfterTheFirstList(t *testing.T) {
+	code, text, _ := driveCase(t, "later", "defs/alpha", "defs/beta")
+	if code != 0 || !strings.Contains(text, "tf live PASS") {
+		t.Fatal(text)
+	}
+}
+
+func TestDraftWaitTimesOut(t *testing.T) {
+	code, text, _ := driveCase(t, "timeout", "defs/alpha", "defs/beta")
+	if code == 0 || strings.Contains(text, "tf live PASS") || !strings.Contains(text, "draft wait timed out") {
+		t.Fatal(text)
+	}
+}
+
+func TestSpendOverCapDoesNotPass(t *testing.T) {
+	code, text, _ := driveCase(t, "overspend", "defs/alpha", "defs/beta")
+	if code == 0 || strings.Contains(text, "tf live PASS") || !strings.Contains(text, "counted spend exceeds the definition ceiling") {
+		t.Fatal(text)
+	}
+}
+
+func TestCrossReserve500DoesNotPass(t *testing.T) {
+	code, text, _ := driveCase(t, "reserve500", "defs/alpha", "defs/beta")
+	if code == 0 || strings.Contains(text, "tf live PASS") || !strings.Contains(text, "reserve status 500") {
+		t.Fatal(text)
+	}
+}
+
+func TestUnrelatedCeiling500DoesNotPass(t *testing.T) {
+	code, text, _ := driveCase(t, "probe500", "defs/alpha", "defs/beta")
+	if code == 0 || strings.Contains(text, "tf live PASS") || !strings.Contains(text, "ceiling probe was not the factory rejection") {
+		t.Fatal(text)
+	}
+}
+
+func TestEmpty404SkippedDoesNotPass(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	url := srv.URL
+	srv.Close()
+	d := &runner{ctx: context.Background(), client: srv.Client(), in: Inputs{AdminKey: "admin-key"}}
+	err := d.empty404("run alpha->beta", url+"/api/v1/agent/runs/run-beta", "key-alpha")
+	if err == nil || !strings.Contains(err.Error(), "FAIL skipped") {
+		t.Fatal(err)
+	}
+}
+
+func TestPullListFollowsTheNextLink(t *testing.T) {
+	code, text, world := driveCase(t, "page", "defs/alpha", "defs/beta")
+	if code != 0 || !strings.Contains(text, "tf live PASS") {
+		t.Fatal(text)
+	}
+	if world.pullPages < 2 {
+		t.Fatalf("pages %d", world.pullPages)
 	}
 }
 
@@ -295,8 +433,8 @@ func TestDraftPairPrintsLivePass(t *testing.T) {
 	}
 	assertCeilings(t, world, "alpha", 2501, 2500)
 	assertCeilings(t, world, "beta", 2501, 2500)
-	if world.sawRepo || world.sawForbidden || world.adminOnCrossRead || world.scopedOnBudget || world.wrongAuth || !world.sawPin || world.sawBytes {
-		t.Fatalf("%+v", world.flags())
+	if world.sawRepo || world.sawForbidden || world.adminOnCrossRead || world.scopedOnBudget || world.wrongAuth || !world.sawPin || !world.sawBytes || world.activated != 2 {
+		t.Fatalf("%+v activated %d", world.flags(), world.activated)
 	}
 }
 
@@ -386,7 +524,7 @@ func TestReserveAcceptedFails(t *testing.T) {
 	if code == 0 || strings.Contains(text, "tf live PASS") {
 		t.Fatal(text)
 	}
-	if !strings.Contains(text, "spend alpha->beta FAIL reserve was accepted") {
+	if !strings.Contains(text, "spend alpha->beta FAIL reserve status 200") {
 		t.Fatal(text)
 	}
 }
@@ -425,6 +563,30 @@ type world struct {
 	wrongAuth        bool
 	sawPin           bool
 	sawBytes         bool
+	activated        int
+	pullPages        int
+	pullCalls        map[string]int
+	roles            map[string]roleAttest
+	trees            map[string][]api.NativeTreeView
+}
+
+type roleAttest struct {
+	dir    string
+	commit string
+	layout definition.RoleLayout
+}
+
+func newWorld(mode string) *world {
+	return &world{
+		mode: mode, ceilings: map[string][]int64{}, caps: map[string]int64{},
+		reserved: map[string]int64{}, pullCalls: map[string]int{},
+		roles: map[string]roleAttest{}, trees: map[string][]api.NativeTreeView{},
+	}
+}
+
+func (w *world) attach(plan layout) {
+	w.roles[plan.A.Name] = roleAttest{dir: plan.A.RoleDir, commit: plan.A.Tree.SourceCommit, layout: plan.A.Layout}
+	w.roles[plan.B.Name] = roleAttest{dir: plan.B.RoleDir, commit: plan.B.Tree.SourceCommit, layout: plan.B.Layout}
 }
 
 func (w *world) flags() map[string]bool {
@@ -439,16 +601,16 @@ func (w *world) flags() map[string]bool {
 
 func driveCase(t *testing.T, mode, defA, defB string) (int, string, *world) {
 	t.Helper()
-	w := &world{
-		mode:     mode,
-		ceilings: map[string][]int64{},
-		caps:     map[string]int64{},
-		reserved: map[string]int64{},
-	}
+	w := newWorld(mode)
 	srv := httptest.NewServer(http.HandlerFunc(w.serve))
 	t.Cleanup(srv.Close)
 	chart := t.TempDir()
 	in := readyInputs(t, chart, defA, defB)
+	plan, err := Plan(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.attach(plan)
 	in.API = srv.URL
 	in.GitHubAPI = srv.URL
 	code, text := Drive(context.Background(), in, srv.Client())
@@ -487,11 +649,17 @@ func (w *world) serve(rw http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, http.StatusCreated, map[string]any{"invocationId": "inv-" + name})
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/native-tree"):
 		w.native(rw, r.URL.Path, key, body)
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/native-trees"):
+		name := pathName(r.URL.Path, "/native-trees")
+		writeJSON(rw, http.StatusOK, w.trees[name])
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/activate"):
+		w.activated++
+		writeJSON(rw, http.StatusOK, map[string]string{"id": "act"})
 	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repos/"):
 		if key == "admin-key" {
 			w.adminOnCrossRead = true
 		}
-		w.pulls(rw, r.URL.Path)
+		w.pulls(rw, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agent/runs":
 		if key != "admin-key" {
 			w.adminOnCrossRead = true
@@ -519,17 +687,33 @@ func (w *world) serve(rw http.ResponseWriter, r *http.Request) {
 		if w.mode == "badcap" {
 			capCents = 9999
 		}
+		spent := int64(0)
+		if w.mode == "overspend" {
+			spent = 2501
+		}
 		writeJSON(rw, http.StatusOK, map[string]any{
-			"ceilingCents": capCents, "spentCents": 0, "reservedCents": w.reserved[name],
+			"ceilingCents": capCents, "spentCents": spent, "reservedCents": w.reserved[name],
 		})
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/budget/reserve"):
 		w.reserves++
+		var posted struct {
+			ScopeIDs []string `json:"scopeIds"`
+		}
+		_ = json.Unmarshal(body, &posted)
+		if len(posted.ScopeIDs) == 0 {
+			http.Error(rw, `{"error":"reservation"}`, http.StatusBadRequest)
+			return
+		}
 		name := between(r.URL.Path, "/factory/", "/invocations/")
 		if w.mode == "spend" {
 			w.reserved[name] = 10
 		}
 		if w.mode == "reserveok" {
 			writeJSON(rw, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
+		if w.mode == "reserve500" {
+			http.Error(rw, `{"detail":"internal error"}`, http.StatusInternalServerError)
 			return
 		}
 		http.Error(rw, `{"error":"forbidden"}`, http.StatusForbidden)
@@ -571,59 +755,90 @@ func (w *world) native(rw http.ResponseWriter, path, key string, body []byte) {
 	if key != "key-"+name {
 		w.wrongAuth = true
 	}
-	var posted struct {
-		Ceiling          int64            `json:"ceilingCents"`
-		Publish          map[string]any   `json:"publish"`
-		NativeHierarchy  bool             `json:"nativeHierarchy"`
-		MaxDepth         int              `json:"maxDepth"`
-		AbsoluteMaxDepth int              `json:"absoluteMaxDepth"`
-		Delegation       string           `json:"delegation"`
-		Personas         []map[string]any `json:"personas"`
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	var posted api.NativeTreeRequest
+	if err := dec.Decode(&posted); err != nil {
+		http.Error(rw, `{"detail":"input_invalid"}`, http.StatusBadRequest)
+		return
 	}
-	_ = json.Unmarshal(body, &posted)
-	if _, ok := posted.Publish["repo"]; ok {
+	if posted.Publish != nil && posted.Publish.IssueKey == "" {
 		w.sawRepo = true
 	}
-	// Same rejections as factoryd: hierarchy off, then an empty roster.
 	if !posted.NativeHierarchy {
 		http.Error(rw, `{"error":"native hierarchy is off"}`, http.StatusBadRequest)
 		return
 	}
-	if len(posted.Personas) == 0 {
-		http.Error(rw, `{"error":"empty roster"}`, http.StatusBadRequest)
+	tree := definition.NativeTree{
+		NativeHierarchy: posted.NativeHierarchy, Personas: wirePersonas(posted.Personas),
+		MaxDepth: posted.MaxDepth, AbsoluteMaxDepth: posted.AbsoluteMaxDepth,
+		AllowAncestorShortcut: posted.AllowAncestorShortcut, Delegation: posted.Delegation,
+		Synthetic: posted.Synthetic, SourceCommit: posted.SourceCommit,
+		RosterSHA256: posted.RosterSHA256, RosterGitBlob: posted.RosterGitBlob, BundleMode: posted.BundleMode,
+	}
+	if _, err := definition.ValidateNativeTree(tree); err != nil {
+		http.Error(rw, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if posted.MaxDepth < 1 || posted.AbsoluteMaxDepth < 1 || posted.Delegation != "direct_manager" {
-		http.Error(rw, `{"error":"native tree"}`, http.StatusBadRequest)
+	role := w.roles[name]
+	if err := definition.AttestRoleSource(context.Background(), role.dir, role.commit, tree, role.layout); err != nil {
+		http.Error(rw, err.Error(), http.StatusBadRequest)
 		return
 	}
 	for _, persona := range posted.Personas {
-		files, _ := persona["files"].([]any)
-		for _, raw := range files {
-			file, _ := raw.(map[string]any)
-			if blob, _ := file["gitBlob"].(string); blob != "" {
+		for _, file := range persona.Files {
+			if file.GitBlob != "" {
 				w.sawPin = true
 			}
-			if bytes, _ := file["bytes"].(string); bytes != "" {
+			if len(file.Bytes) > 0 {
 				w.sawBytes = true
 			}
 		}
 	}
-	w.ceilings[name] = append(w.ceilings[name], posted.Ceiling)
-	if w.mode == "raised" {
-		writeJSON(rw, http.StatusOK, map[string]string{"rootTaskId": "task-" + name})
+	w.ceilings[name] = append(w.ceilings[name], posted.CeilingCents)
+	if w.mode == "probe500" && posted.CeilingCents > w.caps[name] {
+		writeJSON(rw, http.StatusInternalServerError, map[string]any{"status": 500, "detail": "upstream unavailable"})
 		return
 	}
-	if len(w.ceilings[name]) == 1 {
-		http.Error(rw, `{"error":"ceiling exceeds factory cap"}`, http.StatusConflict)
+	if w.mode != "raised" && posted.CeilingCents > w.caps[name] {
+		writeJSON(rw, http.StatusInternalServerError, map[string]any{"status": 500, "detail": "internal error"})
 		return
 	}
-	writeJSON(rw, http.StatusOK, map[string]string{"rootTaskId": "task-" + name, "invocationId": "inv-" + name})
+	inv := between(path, "/invocations/", "/native-tree")
+	w.trees[name] = append(w.trees[name], api.NativeTreeView{InvocationID: inv})
+	writeJSON(rw, http.StatusOK, map[string]string{"rootTaskId": "task-" + name, "invocationId": inv})
 }
 
-func (w *world) pulls(rw http.ResponseWriter, path string) {
+func wirePersonas(in []api.NativePersona) []definition.NativePersona {
+	out := make([]definition.NativePersona, len(in))
+	for i, persona := range in {
+		files := make([]definition.RoleFile, len(persona.Files))
+		for j, file := range persona.Files {
+			files[j] = definition.RoleFile{Name: file.Name, SHA256: file.SHA256, GitBlob: file.GitBlob, Bytes: append([]byte{}, file.Bytes...)}
+		}
+		out[i] = definition.NativePersona{
+			Name: persona.Name, ReportsTo: persona.ReportsTo, SpawnableBy: persona.SpawnableBy,
+			Role: persona.Role, SourceReportsTo: persona.SourceReportsTo, Files: files,
+		}
+	}
+	return out
+}
+
+func (w *world) pulls(rw http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
 	owner := between(path, "/repos/", "/")
 	name := between(path, "/repos/"+owner+"/", "/pulls")
+	w.pullPages++
+	w.pullCalls[owner]++
+	if w.mode == "timeout" || (w.mode == "later" && w.pullCalls[owner] == 1) {
+		writeJSON(rw, http.StatusOK, []any{})
+		return
+	}
+	if w.mode == "page" && r.URL.Query().Get("page") == "" {
+		rw.Header().Set("Link", `<`+"http://"+r.Host+r.URL.Path+`?state=open&per_page=100&page=2>; rel="next"`)
+		writeJSON(rw, http.StatusOK, []any{})
+		return
+	}
 	draft := true
 	number := 4
 	if w.mode == "nondraft" && owner == "alpha" {
@@ -721,19 +936,108 @@ func assertCeilings(t *testing.T, w *world, name string, want ...int64) {
 
 func readyInputs(t *testing.T, chart, defA, defB string) Inputs {
 	t.Helper()
+	a, roleA := materialize(t, defA)
+	b, roleB := materialize(t, defB)
 	return Inputs{
 		Cluster:     "tf-cluster",
 		Chart:       chart,
 		ImageTag:    "1a2b3c4d",
-		DefA:        defA,
-		DefB:        defB,
+		DefA:        a,
+		DefB:        b,
 		API:         "https://factory.invalid",
 		AdminKey:    "admin-key",
 		KeyA:        "key-alpha",
 		KeyB:        "key-beta",
 		GitHubAPI:   "https://github.invalid",
 		GitHubToken: "gh-read",
+		RoleA:       roleA,
+		RoleB:       roleB,
+		DraftWait:   "2s",
 	}
+}
+
+func materialize(t *testing.T, src string) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := copyDef(src, dir); err != nil {
+		t.Fatal(err)
+	}
+	tree, diags := definition.LoadDir(dir)
+	if tree == nil {
+		t.Fatalf("definition %v", diags)
+	}
+	role := t.TempDir()
+	f := tree.Factory
+	var roster strings.Builder
+	roster.WriteString("agents:\n")
+	for _, seat := range f.Native.Seats {
+		fmt.Fprintf(&roster, "  - slug: %s\n    role: %s\n", seat, seat)
+		if seat != f.Native.Root {
+			manager := f.Native.Root
+			if seat == f.Native.Reviewer {
+				manager = f.Native.Implementer
+			}
+			fmt.Fprintf(&roster, "    reports_to: %s\n", manager)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(role, f.RoleSource.Roster.Path), []byte(roster.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	blobs := map[string]string{}
+	sums := map[string]string{}
+	record := func(rel string, body []byte) {
+		blobs[rel] = blobID(body)
+		sum := sha256.Sum256(body)
+		sums[rel] = hex.EncodeToString(sum[:])
+	}
+	record(f.RoleSource.Roster.Path, []byte(roster.String()))
+	for _, seat := range f.Native.Seats {
+		for _, file := range f.RoleSource.Seats.Files {
+			rel := strings.ReplaceAll(strings.ReplaceAll(f.RoleSource.Seats.PathTemplate, "{slug}", seat), "{file}", file)
+			body := []byte("seat " + seat + " " + file + "\n")
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(role, rel)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(role, rel), body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			record(rel, body)
+		}
+	}
+	git(t, role, "init")
+	git(t, role, "add", ".")
+	git(t, role, "commit", "-m", "roles")
+	commit := strings.TrimSpace(git(t, role, "rev-parse", "HEAD"))
+	raw, err := json.Marshal(map[string]any{"commit": commit, "blobs": blobs, "sha256": sums})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "role-pins.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir, role
+}
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=tf", "GIT_AUTHOR_EMAIL=tf@example.test",
+		"GIT_COMMITTER_NAME=tf", "GIT_COMMITTER_EMAIL=tf@example.test",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %s", strings.Join(args, " "), out)
+	}
+	return string(out)
+}
+
+func blobID(body []byte) string {
+	h := sha1.New()
+	_, _ = fmt.Fprintf(h, "blob %d\x00", len(body))
+	_, _ = h.Write(body)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func copyDef(src, dst string) error {

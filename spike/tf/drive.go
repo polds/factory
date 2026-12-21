@@ -5,10 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
+
+	"github.com/polds/factory/internal/api"
 )
 
 // crossChargeCents is the denied reserve. It is not a ceiling.
@@ -67,7 +71,10 @@ func Drive(ctx context.Context, in Inputs, client *http.Client) (int, string) {
 	if err != nil {
 		return 1, d.fail(err)
 	}
-	urls, err := d.drafts()
+	if err := d.activate(opens); err != nil {
+		return 1, d.fail(err)
+	}
+	urls, err := d.waitDrafts()
 	if err != nil {
 		return 1, d.fail(err)
 	}
@@ -76,6 +83,14 @@ func Drive(ctx context.Context, in Inputs, client *http.Client) (int, string) {
 		fmt.Fprintf(&b, "draft %s\n", u)
 	}
 	if err := d.isolate(opens); err != nil {
+		fmt.Fprintf(&b, "tf live FAIL %s\n", err.Error())
+		return 1, b.String()
+	}
+	if err := d.spendWithinCap(opens); err != nil {
+		fmt.Fprintf(&b, "tf live FAIL %s\n", err.Error())
+		return 1, b.String()
+	}
+	if _, err := d.drafts(); err != nil {
 		fmt.Fprintf(&b, "tf live FAIL %s\n", err.Error())
 		return 1, b.String()
 	}
@@ -187,6 +202,17 @@ func (d *runner) openOne(f Factory, key string) (opened, error) {
 	if (status >= 200 && status < 300) || bytes.Contains(got, []byte(`"rootTaskId"`)) {
 		return opened{}, fmt.Errorf("%s: request ceiling %d above definition %d was accepted", f.Name, f.Ceiling+1, f.Ceiling)
 	}
+	// factoryd maps "ceiling exceeds factory cap" to 500 detail "internal error".
+	if status != http.StatusInternalServerError || !ceilingProblem(got) {
+		return opened{}, fmt.Errorf("%s: ceiling probe was not the factory rejection", f.Name)
+	}
+	queued, err := d.treeQueued(f.Name, receipt.InvocationID)
+	if err != nil {
+		return opened{}, fmt.Errorf("%s: ceiling probe queue check failed", f.Name)
+	}
+	if queued {
+		return opened{}, fmt.Errorf("%s: request ceiling %d above definition %d was queued", f.Name, f.Ceiling+1, f.Ceiling)
+	}
 	exact, err := treeBody(f, f.Ceiling)
 	if err != nil {
 		return opened{}, err
@@ -208,41 +234,93 @@ func treeBody(f Factory, ceiling int64) ([]byte, error) {
 	if ceiling < 1 {
 		return nil, fmt.Errorf("%s: ceiling is missing", f.Name)
 	}
-	if len(f.Personas) == 0 || f.MaxDepth < 1 || f.AbsDepth < 1 {
+	if len(f.Tree.Personas) == 0 || !f.Tree.NativeHierarchy {
 		return nil, fmt.Errorf("%s: native tree is missing", f.Name)
 	}
-	personas := make([]map[string]any, 0, len(f.Personas))
-	for _, persona := range f.Personas {
-		files := make([]map[string]string, 0, len(persona.Files))
-		for _, file := range persona.Files {
-			// Pins only. Role bytes stay out of the open body.
-			files = append(files, map[string]string{
-				"name": file.Name, "sha256": file.SHA256, "gitBlob": file.GitBlob,
-			})
+	personas := make([]api.NativePersona, len(f.Tree.Personas))
+	for i, persona := range f.Tree.Personas {
+		files := make([]api.NativeRoleFile, len(persona.Files))
+		for j, file := range persona.Files {
+			files[j] = api.NativeRoleFile{
+				Name: file.Name, SHA256: file.SHA256, GitBlob: file.GitBlob,
+				Bytes: append([]byte{}, file.Bytes...),
+			}
 		}
-		personas = append(personas, map[string]any{
-			"name": persona.Name, "reportsTo": persona.ReportsTo,
-			"spawnableBy": persona.SpawnableBy, "role": persona.Role, "files": files,
-		})
+		personas[i] = api.NativePersona{
+			Name: persona.Name, ReportsTo: persona.ReportsTo,
+			SpawnableBy: append([]string{}, persona.SpawnableBy...),
+			Role:        persona.Role, SourceReportsTo: persona.SourceReportsTo, Files: files,
+		}
 	}
-	return json.Marshal(map[string]any{
-		"personas":              personas,
-		"maxDepth":              f.MaxDepth,
-		"absoluteMaxDepth":      f.AbsDepth,
-		"allowAncestorShortcut": false,
-		"delegation":            "direct_manager",
-		"synthetic":             true,
-		"nativeHierarchy":       true,
-		"ceilingCents":          ceiling,
-		"sourceCommit":          f.Commit,
-		"rosterSha256":          f.RosterSHA,
-		"rosterGitBlob":         f.RosterBlob,
-		"bundleMode":            "role_files",
-		"publish": map[string]string{
-			"issueKey":  f.IssueKey,
-			"refPrefix": f.RefPrefix,
-		},
+	return json.Marshal(api.NativeTreeRequest{
+		Personas: personas, MaxDepth: f.Tree.MaxDepth, AbsoluteMaxDepth: f.Tree.AbsoluteMaxDepth,
+		AllowAncestorShortcut: f.Tree.AllowAncestorShortcut, Delegation: f.Tree.Delegation,
+		Synthetic: f.Tree.Synthetic, NativeHierarchy: f.Tree.NativeHierarchy,
+		CeilingCents: ceiling, Slots: len(personas), MaxLive: len(personas), Stage: "planning",
+		SourceCommit: f.Tree.SourceCommit, RosterSHA256: f.Tree.RosterSHA256,
+		RosterGitBlob: f.Tree.RosterGitBlob, BundleMode: f.Tree.BundleMode,
+		Publish: &api.NativePublishRequest{IssueKey: f.IssueKey, RefPrefix: f.RefPrefix},
 	})
+}
+
+func ceilingProblem(body []byte) bool {
+	var problem struct {
+		Status int    `json:"status"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(body, &problem); err != nil {
+		return false
+	}
+	return problem.Status == http.StatusInternalServerError && problem.Detail == "internal error"
+}
+
+func (d *runner) treeQueued(factory, invocation string) (bool, error) {
+	status, got, err := d.call(http.MethodGet, d.api("/api/v1/factory/"+url.PathEscape(factory)+"/native-trees"), d.in.AdminKey, nil)
+	if err != nil || status != http.StatusOK {
+		return false, fmt.Errorf("native trees")
+	}
+	var trees []api.NativeTreeView
+	if err := json.Unmarshal(got, &trees); err != nil {
+		return false, err
+	}
+	for _, tree := range trees {
+		if tree.InvocationID == invocation {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (d *runner) activate(opens []opened) error {
+	for _, op := range opens {
+		path := d.api("/api/v1/factory/" + url.PathEscape(op.factory.Name) + "/native-tasks/" + url.PathEscape(op.task) + "/activate")
+		status, _, err := d.call(http.MethodPost, path, op.key, []byte(`{}`))
+		if err != nil || status < 200 || status >= 300 {
+			return fmt.Errorf("%s: activate failed", op.factory.Name)
+		}
+	}
+	return nil
+}
+
+func (d *runner) waitDrafts() ([]string, error) {
+	wait, err := waitDuration(d.in.DraftWait)
+	if err != nil {
+		return nil, fmt.Errorf("draft wait missing")
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		urls, err := d.drafts()
+		if err == nil {
+			return urls, nil
+		}
+		if !strings.Contains(err.Error(), "pull response has no url") {
+			return nil, err
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("draft wait timed out")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 type pullItem struct {
@@ -271,14 +349,9 @@ func (d *runner) oneDraft(f Factory) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", f.Name, err)
 	}
-	raw := strings.TrimRight(strings.TrimSpace(d.in.GitHubAPI), "/") + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/pulls?state=open"
-	status, got, err := d.call(http.MethodGet, raw, d.in.GitHubToken, nil)
-	if err != nil || status < 200 || status >= 300 {
+	pulls, err := d.listPulls(owner, name)
+	if err != nil {
 		return "", fmt.Errorf("%s: pull list failed", f.Name)
-	}
-	var pulls []pullItem
-	if err := json.Unmarshal(got, &pulls); err != nil {
-		return "", fmt.Errorf("%s: pull response is not a list", f.Name)
 	}
 	var match *pullItem
 	for i := range pulls {
@@ -382,6 +455,8 @@ func (d *runner) crossSpend(from, other opened) error {
 	body, err := json.Marshal(map[string]any{
 		"idempotencyKey": "tf-cross-" + from.factory.Name,
 		"cents":          crossChargeCents,
+		"scopeIds":       []string{"invocation:" + other.invocation},
+		"ceilingCents":   other.factory.Ceiling,
 	})
 	if err != nil {
 		return err
@@ -391,11 +466,11 @@ func (d *runner) crossSpend(from, other opened) error {
 	if from.key == d.in.AdminKey {
 		return fmt.Errorf("spend %s->%s FAIL actor is the admin key", from.factory.Name, other.factory.Name)
 	}
-	if callErr == nil && status >= 200 && status < 300 {
-		return fmt.Errorf("spend %s->%s FAIL reserve was accepted", from.factory.Name, other.factory.Name)
-	}
-	if status == 0 {
+	if status == 0 || callErr != nil && status == 0 {
 		return fmt.Errorf("spend %s->%s FAIL skipped", from.factory.Name, other.factory.Name)
+	}
+	if status != http.StatusForbidden {
+		return fmt.Errorf("spend %s->%s FAIL reserve status %d", from.factory.Name, other.factory.Name, status)
 	}
 	after, err := d.budget(other)
 	if err != nil {
@@ -419,7 +494,75 @@ func (d *runner) budget(other opened) (budgetRow, error) {
 	if *row.Ceiling != other.factory.Ceiling {
 		return budgetRow{}, fmt.Errorf("cap is not the definition ceiling")
 	}
+	if *row.Spent > other.factory.Ceiling || *row.Spent+*row.Reserved > other.factory.Ceiling {
+		return budgetRow{}, fmt.Errorf("counted spend exceeds the definition ceiling")
+	}
 	return row, nil
+}
+
+func (d *runner) spendWithinCap(opens []opened) error {
+	for _, op := range opens {
+		if _, err := d.budget(op); err != nil {
+			return fmt.Errorf("spend %s FAIL %s", op.factory.Name, err.Error())
+		}
+	}
+	return nil
+}
+
+func (d *runner) listPulls(owner, name string) ([]pullItem, error) {
+	next := strings.TrimRight(strings.TrimSpace(d.in.GitHubAPI), "/") + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/pulls?state=open&per_page=100"
+	var all []pullItem
+	for next != "" {
+		status, got, link, err := d.callLink(http.MethodGet, next, d.in.GitHubToken)
+		if err != nil || status < 200 || status >= 300 {
+			return nil, fmt.Errorf("list")
+		}
+		var page []pullItem
+		if err := json.Unmarshal(got, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page...)
+		next = nextLink(link)
+	}
+	return all, nil
+}
+
+func (d *runner) callLink(method, rawURL, key string) (int, []byte, string, error) {
+	if err := allow(method, rawURL); err != nil {
+		return 0, nil, "", err
+	}
+	req, err := http.NewRequestWithContext(d.ctx, method, rawURL, nil)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	got, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return resp.StatusCode, nil, "", err
+	}
+	return resp.StatusCode, got, resp.Header.Get("Link"), nil
+}
+
+func nextLink(link string) string {
+	for _, part := range strings.Split(link, ",") {
+		part = strings.TrimSpace(part)
+		if !strings.Contains(part, `rel="next"`) {
+			continue
+		}
+		start := strings.Index(part, "<")
+		end := strings.Index(part, ">")
+		if start >= 0 && end > start {
+			return part[start+1 : end]
+		}
+	}
+	return ""
 }
 
 func (d *runner) call(method, rawURL, key string, body []byte) (int, []byte, error) {

@@ -415,12 +415,17 @@ Shipped behavior where it differs from the sketch above:
 Install this chart on a new cluster with `global.image.tag` set to a pinned
 tag. An empty tag or `latest` still fails the render, and the chart does not
 name a repository, an issue key, or a role path. The operator supplies two
-definition directories. Each factory's repository, issue key, ref prefix, and
-`budget.ceilingCents` are read from those files.
+definition directories and a local role checkout for each factory. Each
+factory's repository, issue key, ref prefix, and `budget.ceilingCents` are
+read from those files. The open body is loaded from the checkout and the
+pins. A missing checkout, or pins that do not match it, fails before helm.
 
 `MODE=live ./spike/tf/run.sh` is that install. It refuses to run when the
-cluster, the chart directory, the image tag, either definition, or either
-factory key is missing, and it does not fill those in from a fixture. The
+cluster, the chart directory, the image tag, either definition, either role
+checkout, the draft wait, or either factory key is missing, and it does not
+fill those in from a fixture. Helm waits for the release, and the driver
+waits for the rollout, before it opens a tree. After the open it activates
+the root task and polls for the draft until the operator wait expires. The
 driver prints one `draft <url>` line for each pull request. A response that
 is not a draft, or a response with no URL, exits non-zero. The driver does
 not merge, mark ready, label, review, or comment.

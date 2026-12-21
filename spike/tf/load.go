@@ -24,35 +24,16 @@ var roleBodyNames = map[string]struct{}{
 // Factory is the slice of a definition the driver is allowed to act on.
 // Repo, issue key, ref prefix, and ceiling come from the file.
 type Factory struct {
-	Name       string
-	Dir        string
-	Repo       string
-	IssueKey   string
-	RefPrefix  string
-	Ceiling    int64
-	Files      []File
-	MaxDepth   int
-	AbsDepth   int
-	Commit     string
-	RosterSHA  string
-	RosterBlob string
-	Personas   []Persona
-}
-
-// Persona is one seat on the open. Files carry pins, not role bytes.
-type Persona struct {
-	Name        string
-	ReportsTo   string
-	SpawnableBy []string
-	Role        string
-	Files       []RolePin
-}
-
-// RolePin is one seat file pin from role-pins.json.
-type RolePin struct {
-	Name    string
-	SHA256  string
-	GitBlob string
+	Name      string
+	Dir       string
+	Repo      string
+	IssueKey  string
+	RefPrefix string
+	Ceiling   int64
+	Files     []File
+	RoleDir   string
+	Layout    definition.RoleLayout
+	Tree      definition.NativeTree
 }
 
 // File is one definition document. Content is the file bytes, not a role body.
@@ -61,7 +42,7 @@ type File struct {
 	Content string
 }
 
-func loadFactory(dir string) (Factory, error) {
+func loadFactory(dir, roleDir string) (Factory, error) {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return Factory{}, fmt.Errorf("missing")
@@ -104,33 +85,25 @@ func loadFactory(dir string) (Factory, error) {
 	if strings.TrimSpace(f.Name) == "" {
 		return Factory{}, fmt.Errorf("name is missing")
 	}
-	personas, commit, rosterSHA, rosterBlob, err := loadPins(dir, f)
+	roleDir = strings.TrimSpace(roleDir)
+	if roleDir == "" {
+		return Factory{}, fmt.Errorf("role checkout missing")
+	}
+	native, layout, err := loadTree(dir, roleDir, f)
 	if err != nil {
 		return Factory{}, err
 	}
-	maxDepth, absDepth := 8, 8
-	if f.Native != nil {
-		if f.Native.Limits.MaxDepth > 0 {
-			maxDepth = f.Native.Limits.MaxDepth
-		}
-		if f.Native.Limits.AbsoluteMaxDepth > 0 {
-			absDepth = f.Native.Limits.AbsoluteMaxDepth
-		}
-	}
 	return Factory{
-		Name:       f.Name,
-		Dir:        dir,
-		Repo:       repo,
-		IssueKey:   f.Publish.IssueKey,
-		RefPrefix:  f.Publish.RefPrefix,
-		Ceiling:    f.Budget.CeilingCents,
-		Files:      files,
-		MaxDepth:   maxDepth,
-		AbsDepth:   absDepth,
-		Commit:     commit,
-		RosterSHA:  rosterSHA,
-		RosterBlob: rosterBlob,
-		Personas:   personas,
+		Name:      f.Name,
+		Dir:       dir,
+		Repo:      repo,
+		IssueKey:  f.Publish.IssueKey,
+		RefPrefix: f.Publish.RefPrefix,
+		Ceiling:   f.Budget.CeilingCents,
+		Files:     files,
+		RoleDir:   roleDir,
+		Layout:    layout,
+		Tree:      native,
 	}, nil
 }
 
@@ -140,62 +113,52 @@ type pinFile struct {
 	SHA256 map[string]string `json:"sha256"`
 }
 
-func loadPins(dir string, f definition.Factory) ([]Persona, string, string, string, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, "role-pins.json"))
+func loadTree(defDir, roleDir string, f definition.Factory) (definition.NativeTree, definition.RoleLayout, error) {
+	raw, err := os.ReadFile(filepath.Join(defDir, "role-pins.json"))
 	if err != nil {
-		return nil, "", "", "", fmt.Errorf("role pins missing")
+		return definition.NativeTree{}, definition.RoleLayout{}, fmt.Errorf("role pins missing")
 	}
 	var pins pinFile
 	if err := json.Unmarshal(raw, &pins); err != nil {
-		return nil, "", "", "", fmt.Errorf("role pins unreadable")
+		return definition.NativeTree{}, definition.RoleLayout{}, fmt.Errorf("role pins unreadable")
 	}
-	if !hex40(pins.Commit) || f.RoleSource == nil || f.Native == nil || len(f.Native.Seats) == 0 || f.Native.Root == "" {
-		return nil, "", "", "", fmt.Errorf("role pins incomplete")
+	if f.RoleSource == nil || f.Native == nil || len(f.Native.Seats) == 0 || pins.Commit == "" {
+		return definition.NativeTree{}, definition.RoleLayout{}, fmt.Errorf("role pins incomplete")
 	}
-	rosterPath := f.RoleSource.Roster.Path
-	rosterBlob, rosterSHA := pins.Blobs[rosterPath], pins.SHA256[rosterPath]
-	if !hex40(rosterBlob) || !hex64(rosterSHA) {
-		return nil, "", "", "", fmt.Errorf("roster pin missing")
+	layout := definition.RoleLayout{
+		RosterPath:       f.RoleSource.Roster.Path,
+		PathTemplate:     f.RoleSource.Seats.PathTemplate,
+		Files:            append([]string{}, f.RoleSource.Seats.Files...),
+		MaxDepth:         f.Native.Limits.MaxDepth,
+		AbsoluteMaxDepth: f.Native.Limits.AbsoluteMaxDepth,
+		Root:             f.Native.Root,
+		Implementer:      f.Native.Implementer,
+		Reviewer:         f.Native.Reviewer,
 	}
-	root := f.Native.Root
-	out := make([]Persona, 0, len(f.Native.Seats))
+	rosterSHA, rosterBlob := pins.SHA256[layout.RosterPath], pins.Blobs[layout.RosterPath]
+	files := map[string]map[string]definition.PinnedFile{}
 	for _, seat := range f.Native.Seats {
-		persona := Persona{Name: seat, Role: seat, SpawnableBy: []string{}}
-		if seat != root {
-			persona.ReportsTo = root
-			persona.SpawnableBy = []string{root}
-		}
-		for _, file := range f.RoleSource.Seats.Files {
-			path := strings.ReplaceAll(f.RoleSource.Seats.PathTemplate, "{slug}", seat)
-			path = strings.ReplaceAll(path, "{file}", file)
-			blob, sum := pins.Blobs[path], pins.SHA256[path]
-			if !hex40(blob) || !hex64(sum) {
-				return nil, "", "", "", fmt.Errorf("seat pin missing")
+		files[seat] = map[string]definition.PinnedFile{}
+		for _, name := range layout.Files {
+			rel, ok := definition.ExpandRolePath(layout, seat, name)
+			if !ok {
+				return definition.NativeTree{}, definition.RoleLayout{}, fmt.Errorf("seat pin missing")
 			}
-			persona.Files = append(persona.Files, RolePin{Name: file, SHA256: sum, GitBlob: blob})
-		}
-		if len(persona.Files) == 0 {
-			return nil, "", "", "", fmt.Errorf("seat pin missing")
-		}
-		out = append(out, persona)
-	}
-	return out, pins.Commit, rosterSHA, rosterBlob, nil
-}
-
-func hex40(s string) bool { return hexLen(s, 40) }
-
-func hex64(s string) bool { return hexLen(s, 64) }
-
-func hexLen(s string, n int) bool {
-	if len(s) != n {
-		return false
-	}
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
+			body, err := os.ReadFile(filepath.Join(roleDir, rel))
+			if err != nil {
+				return definition.NativeTree{}, definition.RoleLayout{}, fmt.Errorf("role checkout missing")
+			}
+			files[seat][name] = definition.PinnedFile{SHA256: pins.SHA256[rel], GitBlob: pins.Blobs[rel], Size: len(body)}
 		}
 	}
-	return true
+	tree, err := definition.LoadPinnedRoles(definition.PinnedRoles{
+		Root: roleDir, SourceCommit: pins.Commit, RosterSHA256: rosterSHA, RosterGitBlob: rosterBlob,
+		Slugs: append([]string{}, f.Native.Seats...), Layout: layout, Files: files,
+	})
+	if err != nil {
+		return definition.NativeTree{}, definition.RoleLayout{}, fmt.Errorf("role pins do not match the checkout")
+	}
+	return tree, layout, nil
 }
 
 func oneRepo(repos []definition.Repository) (string, error) {
