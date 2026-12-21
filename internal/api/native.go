@@ -181,6 +181,7 @@ func (h *handler) registerNative(m *http.ServeMux) {
 	m.HandleFunc("POST /api/v1/factory/{uid}/invocations/{invocationID}/budget/admit", h.withAPIKey(h.handleAdmitNative))
 	m.HandleFunc("POST /api/v1/factory/{uid}/budget/ceiling", h.withAPIKey(h.handleAuthorizeNativeCeiling))
 	m.HandleFunc("GET /api/v1/factory/{uid}/native-trees", h.withAPIKey(h.handleListNativeTrees))
+	m.HandleFunc("GET /api/v1/factory/{name}/budget", h.withAPIKey(h.handleGetFactoryBudget))
 }
 
 func (h *handler) nativeBackend(w http.ResponseWriter) (NativeBackend, bool) {

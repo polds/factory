@@ -34,6 +34,28 @@ func (s *Server) GetFactory(ctx context.Context, id string) (api.Factory, error)
 	return toAPIFactory(fac), nil
 }
 
+// FactoryBudget returns the factory-wide ceiling row. A missing factory or
+// a factory with no budget row is api.ErrNotFound. The read does not invent
+// a ceiling from the definition.
+func (s *Server) FactoryBudget(ctx context.Context, nameOrID string) (api.FactoryBudget, error) {
+	fac, err := s.factory(ctx, nameOrID)
+	if err != nil {
+		return api.FactoryBudget{}, err
+	}
+	row, err := s.store.FactoryBudget(ctx, fac.ID, "")
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return api.FactoryBudget{}, api.ErrNotFound
+		}
+		return api.FactoryBudget{}, err
+	}
+	return api.FactoryBudget{
+		CeilingCents:  row.CeilingCents,
+		SpentCents:    row.SpentCents,
+		ReservedCents: row.ReservedCents,
+	}, nil
+}
+
 func (s *Server) ApplyDefinition(ctx context.Context, factoryID string) (api.DefinitionRef, []api.Diagnostic, error) {
 	fac, err := s.factory(ctx, factoryID)
 	if err != nil {
