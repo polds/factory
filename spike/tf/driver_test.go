@@ -368,8 +368,95 @@ func TestCrossReserve500DoesNotPass(t *testing.T) {
 
 func TestUnrelatedCeiling500DoesNotPass(t *testing.T) {
 	code, text, _ := driveCase(t, "probe500", "defs/alpha", "defs/beta")
-	if code == 0 || strings.Contains(text, "tf live PASS") || !strings.Contains(text, "ceiling probe was not the factory rejection") {
+	if code == 0 || strings.Contains(text, "tf live PASS") || !strings.Contains(text, "open at the definition ceiling failed") {
 		t.Fatal(text)
+	}
+}
+
+func TestCeilingProbeQueuedDoesNotPass(t *testing.T) {
+	code, text, _ := driveCase(t, "probequeued", "defs/alpha", "defs/beta")
+	if code == 0 || strings.Contains(text, "tf live PASS") || !strings.Contains(text, "was queued") {
+		t.Fatal(text)
+	}
+}
+
+func TestRegisterGenerationZeroFailsClosed(t *testing.T) {
+	w := newWorld("ok")
+	srv := httptest.NewServer(http.HandlerFunc(w.serve))
+	t.Cleanup(srv.Close)
+	req, err := http.NewRequest(http.MethodPut, srv.URL+"/api/v1/factory/alpha/definition", strings.NewReader(`{"generation":0,"files":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer admin-key")
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	var pushed struct {
+		Valid     bool  `json:"valid"`
+		Published int64 `json:"published_generation"`
+	}
+	if err := json.Unmarshal(got, &pushed); err != nil || pushed.Valid || pushed.Published != 0 {
+		t.Fatalf("generation 0: %s", got)
+	}
+	in := readyInputs(t, t.TempDir(), "defs/alpha", "defs/beta")
+	plan, err := Plan(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.attach(plan)
+	in.API = srv.URL
+	d := &runner{ctx: context.Background(), client: srv.Client(), in: in, plan: plan, redact: []string{in.AdminKey}}
+	// The fixture rejects generation 0 the way factoryd does. A driver that
+	// still sent 0 would fail this register.
+	if err := d.register(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDraftFlipAfterIsolationDoesNotPass(t *testing.T) {
+	code, text, _ := driveCase(t, "flip", "defs/alpha", "defs/beta")
+	if code == 0 || strings.Contains(text, "tf live PASS") || !strings.Contains(text, "pull response is not a draft") {
+		t.Fatal(text)
+	}
+	if !strings.Contains(text, "draft https://github.com/alpha/one/pull/4") {
+		t.Fatal(text)
+	}
+}
+
+func TestPinMismatchFailsClosed(t *testing.T) {
+	in := readyInputs(t, t.TempDir(), "defs/alpha", "defs/beta")
+	if err := os.WriteFile(filepath.Join(in.RoleA, "roles/lead/ROLE.md"), []byte("tampered\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Plan(in); err == nil || !strings.Contains(err.Error(), "definition A FAIL role pins do not match the checkout") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestRolloutFailureDoesNotDrive(t *testing.T) {
+	in := readyInputs(t, t.TempDir(), "defs/alpha", "defs/beta")
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	}))
+	t.Cleanup(srv.Close)
+	in.API = srv.URL
+	in.GitHubAPI = srv.URL
+	code, text := Live(context.Background(), in, func(_ context.Context, argv []string) ([]byte, error) {
+		if argv[0] == "kubectl" {
+			return []byte("rollout failed"), fmt.Errorf("rollout")
+		}
+		if len(argv) > 1 && argv[1] == "template" {
+			return []byte("image: ghcr.io/polds/factoryd:1a2b3c4d\n"), nil
+		}
+		return nil, nil
+	})
+	if code == 0 || called || !strings.Contains(text, "rollout:") || strings.Contains(text, "tf live PASS") {
+		t.Fatalf("code %d called %v\n%s", code, called, text)
 	}
 }
 
@@ -433,8 +520,8 @@ func TestDraftPairPrintsLivePass(t *testing.T) {
 	}
 	assertCeilings(t, world, "alpha", 2501, 2500)
 	assertCeilings(t, world, "beta", 2501, 2500)
-	if world.sawRepo || world.sawForbidden || world.adminOnCrossRead || world.scopedOnBudget || world.wrongAuth || !world.sawPin || !world.sawBytes || world.activated != 2 {
-		t.Fatalf("%+v activated %d", world.flags(), world.activated)
+	if world.sawRepo || world.sawForbidden || world.adminOnCrossRead || world.scopedOnBudget || world.wrongAuth || !world.sawPin || !world.sawBytes || world.activated != 2 || world.generation != 1 {
+		t.Fatalf("%+v activated %d generation %d", world.flags(), world.activated, world.generation)
 	}
 }
 
@@ -565,6 +652,7 @@ type world struct {
 	sawBytes         bool
 	activated        int
 	pullPages        int
+	generation       int64
 	pullCalls        map[string]int
 	roles            map[string]roleAttest
 	trees            map[string][]api.NativeTreeView
@@ -639,8 +727,17 @@ func (w *world) serve(rw http.ResponseWriter, r *http.Request) {
 		if key != "admin-key" {
 			w.wrongAuth = true
 		}
+		var pushed struct {
+			Generation int64 `json:"generation"`
+		}
+		_ = json.Unmarshal(body, &pushed)
+		w.generation = pushed.Generation
+		if pushed.Generation < 1 {
+			writeJSON(rw, http.StatusOK, map[string]any{"valid": false, "published_generation": 0})
+			return
+		}
 		w.noteCap(body)
-		writeJSON(rw, http.StatusOK, map[string]any{"valid": true})
+		writeJSON(rw, http.StatusOK, map[string]any{"valid": true, "published_generation": pushed.Generation})
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/invocations"):
 		name := pathName(r.URL.Path, "/invocations")
 		if key != "key-"+name {
@@ -674,8 +771,8 @@ func (w *world) serve(rw http.ResponseWriter, r *http.Request) {
 		w.cross(rw, key, strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/api/v1/agent/runs/"), "run-"))
 	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/native-tasks/"):
 		w.cross(rw, key, between(r.URL.Path, "/factory/", "/native-tasks/"))
-	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/tasks/"):
-		w.cross(rw, key, between(r.URL.Path, "/factory/", "/tasks/"))
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/secrets"):
+		w.cross(rw, key, pathName(r.URL.Path, "/secrets"))
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/budget"):
 		if key != "admin-key" {
 			w.scopedOnBudget = true
@@ -796,15 +893,18 @@ func (w *world) native(rw http.ResponseWriter, path, key string, body []byte) {
 		}
 	}
 	w.ceilings[name] = append(w.ceilings[name], posted.CeilingCents)
-	if w.mode == "probe500" && posted.CeilingCents > w.caps[name] {
-		writeJSON(rw, http.StatusInternalServerError, map[string]any{"status": 500, "detail": "upstream unavailable"})
-		return
-	}
-	if w.mode != "raised" && posted.CeilingCents > w.caps[name] {
+	inv := between(path, "/invocations/", "/native-tree")
+	if w.mode == "probe500" {
 		writeJSON(rw, http.StatusInternalServerError, map[string]any{"status": 500, "detail": "internal error"})
 		return
 	}
-	inv := between(path, "/invocations/", "/native-tree")
+	if w.mode != "raised" && posted.CeilingCents > w.caps[name] {
+		if w.mode == "probequeued" {
+			w.trees[name] = append(w.trees[name], api.NativeTreeView{InvocationID: inv})
+		}
+		writeJSON(rw, http.StatusInternalServerError, map[string]any{"status": 500, "detail": "internal error"})
+		return
+	}
 	w.trees[name] = append(w.trees[name], api.NativeTreeView{InvocationID: inv})
 	writeJSON(rw, http.StatusOK, map[string]string{"rootTaskId": "task-" + name, "invocationId": inv})
 }
@@ -842,6 +942,10 @@ func (w *world) pulls(rw http.ResponseWriter, r *http.Request) {
 	draft := true
 	number := 4
 	if w.mode == "nondraft" && owner == "alpha" {
+		draft = false
+		number = 9
+	}
+	if w.mode == "flip" && w.pullCalls[owner] > 1 {
 		draft = false
 		number = 9
 	}
@@ -1020,11 +1124,12 @@ func materialize(t *testing.T, src string) (string, string) {
 
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command("git", append([]string{"-c", "commit.gpgsign=false"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"GIT_AUTHOR_NAME=tf", "GIT_AUTHOR_EMAIL=tf@example.test",
 		"GIT_COMMITTER_NAME=tf", "GIT_COMMITTER_EMAIL=tf@example.test",
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

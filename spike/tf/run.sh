@@ -15,8 +15,9 @@ case "${mode}" in
     ;;
   live)
     cd "${root}"
+    # The driver installs with helm --wait, then waits for the rollout,
+    # and only then opens a tree. A wait here would run before the install.
     go run ./spike/tf/cmd/tf-driver
-    kubectl --context "${TF_CLUSTER}" --namespace factory rollout status deployment --timeout "${TF_DRAFT_WAIT}"
     ;;
   *)
     printf 'MODE must be offline or live\n' >&2

@@ -423,7 +423,8 @@ pins. A missing checkout, or pins that do not match it, fails before helm.
 `MODE=live ./spike/tf/run.sh` is that install. It refuses to run when the
 cluster, the chart directory, the image tag, either definition, either role
 checkout, the draft wait, or either factory key is missing, and it does not
-fill those in from a fixture. Helm waits for the release, and the driver
+fill those in from a fixture. A second factory requires
+`FACTORY_GITHUB_TOKEN_MODE=app`. Helm waits for the release, and the driver
 waits for the rollout, before it opens a tree. After the open it activates
 the root task and polls for the draft until the operator wait expires. The
 driver prints one `draft <url>` line for each pull request. A response that
@@ -431,7 +432,7 @@ is not a draft, or a response with no URL, exits non-zero. The driver does
 not merge, mark ready, label, review, or comment.
 
 After both drafts exist, the same driver checks that each factory-scoped key
-gets an empty 404 on the other factory's run, role-byte route, and task
+gets an empty 404 on the other factory's run, role-byte route, and secrets
 route, and that a reserve against the other factory leaves that factory's
 spent and reserved cents unchanged. It prints `tf live PASS` only when every
 one of those checks ran and passed. A skipped check exits non-zero and does

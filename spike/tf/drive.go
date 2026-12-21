@@ -120,7 +120,7 @@ func (d *runner) fail(err error) string {
 func (d *runner) register() error {
 	for _, f := range []Factory{d.plan.A, d.plan.B} {
 		body, err := json.Marshal(map[string]any{
-			"generation": 0,
+			"generation": 1,
 			"files":      filesJSON(f.Files),
 		})
 		if err != nil {
@@ -128,12 +128,13 @@ func (d *runner) register() error {
 		}
 		status, got, err := d.call(http.MethodPut, d.api("/api/v1/factory/"+url.PathEscape(f.Name)+"/definition"), d.in.AdminKey, body)
 		var pushed struct {
-			Valid bool `json:"valid"`
+			Valid     bool  `json:"valid"`
+			Published int64 `json:"published_generation"`
 		}
 		if err == nil {
 			err = json.Unmarshal(got, &pushed)
 		}
-		if err != nil || status < 200 || status >= 300 || !pushed.Valid {
+		if err != nil || status < 200 || status >= 300 || !pushed.Valid || pushed.Published < 1 {
 			return fmt.Errorf("%s: register status %d", f.Name, status)
 		}
 	}
@@ -202,8 +203,9 @@ func (d *runner) openOne(f Factory, key string) (opened, error) {
 	if (status >= 200 && status < 300) || bytes.Contains(got, []byte(`"rootTaskId"`)) {
 		return opened{}, fmt.Errorf("%s: request ceiling %d above definition %d was accepted", f.Name, f.Ceiling+1, f.Ceiling)
 	}
-	// factoryd maps "ceiling exceeds factory cap" to 500 detail "internal error".
-	if status != http.StatusInternalServerError || !ceilingProblem(got) {
+	// D5: factoryd still maps the cap rejection to 500 internal error.
+	// 400 and 422 are accepted for the later distinct mapping.
+	if !ceilingRejected(status, got) {
 		return opened{}, fmt.Errorf("%s: ceiling probe was not the factory rejection", f.Name)
 	}
 	queued, err := d.treeQueued(f.Name, receipt.InvocationID)
@@ -263,7 +265,13 @@ func treeBody(f Factory, ceiling int64) ([]byte, error) {
 	})
 }
 
-func ceilingProblem(body []byte) bool {
+func ceilingRejected(status int, body []byte) bool {
+	if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
+		return true
+	}
+	if status != http.StatusInternalServerError {
+		return false
+	}
 	var problem struct {
 		Status int    `json:"status"`
 		Detail string `json:"detail"`
@@ -404,7 +412,7 @@ func (d *runner) crossRead(from, other opened) error {
 	if err := d.empty404("role "+from.factory.Name+"->"+other.factory.Name, role, from.key); err != nil {
 		return err
 	}
-	secret := d.api("/api/v1/factory/" + url.PathEscape(other.factory.Name) + "/tasks/" + url.PathEscape(other.task))
+	secret := d.api("/api/v1/factory/" + url.PathEscape(other.factory.Name) + "/secrets")
 	return d.empty404("secret "+from.factory.Name+"->"+other.factory.Name, secret, from.key)
 }
 
