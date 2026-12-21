@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -449,7 +448,7 @@ func (d *runner) empty404(label, rawURL, key string) error {
 		return fmt.Errorf("%s FAIL actor is the admin key", label)
 	}
 	status, got, err := d.call(http.MethodGet, rawURL, key, nil)
-	if err != nil && status == 0 {
+	if err != nil && (status == 0 || got == nil) {
 		return fmt.Errorf("%s FAIL skipped", label)
 	}
 	if status != http.StatusNotFound || len(bytes.TrimSpace(got)) != 0 {
@@ -540,8 +539,23 @@ func (d *runner) listPulls(owner, name string) ([]pullItem, error) {
 		}
 		all = append(all, page...)
 		next = nextLink(link)
+		if next != "" && !sameGitHubHost(d.in.GitHubAPI, next) {
+			return nil, fmt.Errorf("list")
+		}
 	}
 	return all, nil
+}
+
+func sameGitHubHost(api, next string) bool {
+	base, err := url.Parse(strings.TrimSpace(api))
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return false
+	}
+	got, err := url.Parse(next)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(base.Scheme, got.Scheme) && strings.EqualFold(base.Host, got.Host)
 }
 
 func (d *runner) callLink(method, rawURL, key string) (int, []byte, string, error) {
@@ -560,7 +574,7 @@ func (d *runner) callLink(method, rawURL, key string) (int, []byte, string, erro
 		return 0, nil, "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	got, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	got, err := readCap(resp.Body, githubReadCap)
 	if err != nil {
 		return resp.StatusCode, nil, "", err
 	}

@@ -34,6 +34,12 @@ func allow(method, rawURL string) error {
 	return nil
 }
 
+// apiReadCap is the factoryd response cap. A larger body fails the call.
+const apiReadCap = 1 << 20
+
+// githubReadCap is the GitHub pull-list response cap.
+const githubReadCap = 10 << 20
+
 func doJSON(ctx context.Context, client *http.Client, method, rawURL, key string, body []byte, redact []string) (int, []byte, error) {
 	if err := allow(method, rawURL); err != nil {
 		return 0, nil, err
@@ -57,7 +63,7 @@ func doJSON(ctx context.Context, client *http.Client, method, rawURL, key string
 		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	got, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	got, err := readCap(resp.Body, apiReadCap)
 	if err != nil {
 		return resp.StatusCode, nil, err
 	}
@@ -66,6 +72,17 @@ func doJSON(ctx context.Context, client *http.Client, method, rawURL, key string
 			method, req.URL.Path, resp.StatusCode, headerNames(req), clip(redactAll(got, redact), 200))
 	}
 	return resp.StatusCode, got, nil
+}
+
+func readCap(body io.Reader, cap int64) ([]byte, error) {
+	got, err := io.ReadAll(io.LimitReader(body, cap+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(got)) > cap {
+		return nil, fmt.Errorf("response exceeds %d bytes", cap)
+	}
+	return got, nil
 }
 
 func headerNames(req *http.Request) string {

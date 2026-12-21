@@ -533,6 +533,87 @@ func TestEmpty404SkippedDoesNotPass(t *testing.T) {
 	}
 }
 
+func TestTruncatedCrossReadDoesNotPass(t *testing.T) {
+	w := newWorld("ok")
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/secrets") && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer key-") {
+			hj, ok := rw.(http.Hijacker)
+			if !ok {
+				t.Error("hijack")
+				return
+			}
+			conn, buf, err := hj.Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = buf.WriteString("HTTP/1.1 404 Not Found\r\nContent-Length: 64\r\n\r\n{\"name\":\"OTHER")
+			_ = buf.Flush()
+			_ = conn.Close()
+			return
+		}
+		w.serve(rw, r)
+	}))
+	t.Cleanup(srv.Close)
+	in := readyInputs(t, t.TempDir(), "defs/alpha", "defs/beta")
+	plan, err := Plan(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.attach(plan)
+	in.API = srv.URL
+	in.GitHubAPI = srv.URL
+	code, text := Drive(context.Background(), in, srv.Client())
+	if code == 0 || strings.Contains(text, "tf live PASS") || !strings.Contains(text, "FAIL skipped") {
+		t.Fatal(text)
+	}
+}
+
+func TestForeignNextLinkDoesNotSendTheToken(t *testing.T) {
+	var sawAuth bool
+	foreign := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			sawAuth = true
+		}
+		writeJSON(rw, http.StatusOK, []any{})
+	}))
+	t.Cleanup(foreign.Close)
+	w := newWorld("foreign")
+	w.foreign = foreign.URL
+	srv := httptest.NewServer(http.HandlerFunc(w.serve))
+	t.Cleanup(srv.Close)
+	in := readyInputs(t, t.TempDir(), "defs/alpha", "defs/beta")
+	plan, err := Plan(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.attach(plan)
+	in.API = srv.URL
+	in.GitHubAPI = srv.URL
+	code, text := Drive(context.Background(), in, srv.Client())
+	if code == 0 || strings.Contains(text, "tf live PASS") || sawAuth {
+		t.Fatalf("code %d auth %v\n%s", code, sawAuth, text)
+	}
+}
+
+func TestLargePullPageStillFindsTheDraft(t *testing.T) {
+	code, text, _ := driveCase(t, "big", "defs/alpha", "defs/beta")
+	if code != 0 || !strings.Contains(text, "tf live PASS") {
+		t.Fatal(text)
+	}
+}
+
+func TestOversizedResponsesFailClosed(t *testing.T) {
+	code, text, _ := driveCase(t, "huge", "defs/alpha", "defs/beta")
+	if code == 0 || strings.Contains(text, "tf live PASS") {
+		t.Fatal(text)
+	}
+	code, text, _ = driveCase(t, "oversize", "defs/alpha", "defs/beta")
+	if code == 0 || strings.Contains(text, "tf live PASS") {
+		t.Fatal(text)
+	}
+}
+
 func TestPullListFollowsTheNextLink(t *testing.T) {
 	code, text, world := driveCase(t, "page", "defs/alpha", "defs/beta")
 	if code != 0 || !strings.Contains(text, "tf live PASS") {
@@ -715,6 +796,7 @@ type world struct {
 	activated        int
 	pullPages        int
 	generation       int64
+	foreign          string
 	pullCalls        map[string]int
 	roles            map[string]roleAttest
 	trees            map[string][]api.NativeTreeView
@@ -853,6 +935,11 @@ func (w *world) serve(rw http.ResponseWriter, r *http.Request) {
 		spent := int64(0)
 		if w.mode == "overspend" {
 			spent = 2501
+		}
+		if w.mode == "oversize" {
+			rw.Header().Set("Content-Type", "application/json")
+			_, _ = rw.Write(bytes.Repeat([]byte("a"), apiReadCap+1))
+			return
 		}
 		writeJSON(rw, http.StatusOK, map[string]any{
 			"ceilingCents": capCents, "spentCents": spent, "reservedCents": w.reserved[name],
@@ -1006,6 +1093,29 @@ func (w *world) pulls(rw http.ResponseWriter, r *http.Request) {
 	w.pullCalls[owner]++
 	if w.mode == "timeout" || (w.mode == "later" && w.pullCalls[owner] == 1) {
 		writeJSON(rw, http.StatusOK, []any{})
+		return
+	}
+	if w.mode == "foreign" {
+		rw.Header().Set("Link", `<`+w.foreign+r.URL.Path+`?page=2>; rel="next"`)
+		writeJSON(rw, http.StatusOK, []any{})
+		return
+	}
+	if w.mode == "huge" {
+		rw.Header().Set("Content-Type", "application/json")
+		_, _ = rw.Write([]byte("["))
+		_, _ = rw.Write(bytes.Repeat([]byte(" "), githubReadCap))
+		_, _ = rw.Write([]byte("]"))
+		return
+	}
+	if w.mode == "big" {
+		pad := strings.Repeat("x", (1<<20)+1024)
+		writeJSON(rw, http.StatusOK, []map[string]any{{
+			"html_url": "https://github.com/" + owner + "/" + name + "/pull/4",
+			"draft":    true,
+			"state":    "open",
+			"head":     map[string]string{"ref": "factory/draft-tf"},
+			"pad":      pad,
+		}})
 		return
 	}
 	if w.mode == "page" && r.URL.Query().Get("page") == "" {
