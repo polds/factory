@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/polds/factory/internal/definition"
 	"github.com/polds/factory/internal/harness"
 	"github.com/polds/factory/internal/modelinfo"
 )
@@ -282,15 +283,15 @@ func recordRead(ctx context.Context, world *World, needles *[]string, tok minted
 }
 
 func recordRemote(ctx context.Context, world *World, header string, token string) error {
-	remote, remoteErr := dreamingGitRemote()
+	remote, remoteErr := roleGitRemote()
 	if remoteErr != nil {
 		return remoteErr
 	}
 	// A directory already at the pin is left alone. Otherwise this is the
-	// workflow checkout into FACTORY_ROLE_SOURCE (RUNNER_TEMP/dreaming-src).
+	// workflow checkout into FACTORY_ROLE_SOURCE (RUNNER_TEMP/role-src).
 	// The token stays in http.extraheader. The directory is not uploaded.
 	// A failed checkout leaves the directory off the pin. P5 then fails closed.
-	_ = checkoutDreaming(ctx, header, remote, strings.TrimSpace(os.Getenv("FACTORY_ROLE_SOURCE")), world.Pin)
+	_ = checkoutPin(ctx, header, remote, strings.TrimSpace(os.Getenv("FACTORY_ROLE_SOURCE")), world.Pin)
 	refs, remoteErr := LsRemote(ctx, remote, header, world.RefPrefix)
 	world.LsRemoteOK = remoteErr == nil
 	if remoteErr == nil {
@@ -380,7 +381,8 @@ func fillModel(ctx context.Context, world *World) error {
 	defer func() { _ = res.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	world.ModelStatus = res.StatusCode
-	world.ModelListed = strings.Contains(string(body), ModelID)
+	modelName, modelErr := definitionModel(strings.TrimSpace(os.Getenv("FACTORY_DEFINITION")))
+	world.ModelListed = modelErr == nil && strings.Contains(string(body), modelName)
 	infoReq, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/model/info", nil)
 	if err != nil {
 		return err
@@ -397,7 +399,11 @@ func fillModel(ctx context.Context, world *World) error {
 		world.FallbackOK = false
 		return nil
 	}
-	price, ok := modelinfo.PriceFromModelInfo(raw, ModelID)
+	if modelErr != nil {
+		world.FallbackOK = false
+		return nil
+	}
+	price, ok := modelinfo.PriceFromModelInfo(raw, modelName)
 	world.FallbackOK = ok
 	if ok {
 		world.Price = price
@@ -481,7 +487,7 @@ func b64(v any) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
-func dreamingGitRemote() (string, error) {
+func roleGitRemote() (string, error) {
 	repo, err := roleRepo()
 	if err != nil {
 		return "", err
@@ -655,7 +661,7 @@ func p14Only(report Report) bool {
 }
 
 func readPin() (string, error) {
-	for _, key := range []string{"ROLE_PIN", "DREAMING_PIN"} {
+	for _, key := range []string{"ROLE_PIN"} {
 		pin := strings.TrimSpace(os.Getenv(key))
 		if pin == "" {
 			continue
@@ -676,11 +682,31 @@ func readPin() (string, error) {
 }
 
 func purposesFromConfig() []string {
-	seats, err := LoadSeats()
-	if err != nil || seats.Purpose == "" {
-		return []string{"work"}
+	return []string{"work"}
+}
+
+func loadFactory(dir string) (definition.Factory, error) {
+	if strings.TrimSpace(dir) == "" {
+		return definition.Factory{}, fmt.Errorf("definition is required")
 	}
-	return []string{seats.Purpose}
+	tree, diags := definition.LoadDir(dir)
+	if tree == nil {
+		return definition.Factory{}, fmt.Errorf("definition %s", dir)
+	}
+	for _, diag := range diags {
+		if diag.Severity == definition.SeverityError {
+			return definition.Factory{}, fmt.Errorf("%s: %s", dir, diag.Message)
+		}
+	}
+	return tree.Factory, nil
+}
+
+func definitionModel(dir string) (string, error) {
+	factory, err := loadFactory(dir)
+	if err != nil {
+		return "", err
+	}
+	return factoryModel(factory)
 }
 
 func jobSecretNames() []string {
@@ -732,31 +758,47 @@ func fillRole(world *World) error {
 	if dir == "" {
 		return nil
 	}
-	tree, pin, blobs, loadErr := LoadTree(dir)
-	if loadErr == nil {
-		world.Tree = &tree
-		world.CheckoutHead = pin
-		world.BlobGot = blobs
-		if raw := strings.TrimSpace(os.Getenv("ROLE_BLOBS")); raw != "" {
-			want, blobErr := primaryBlobs(raw)
-			if blobErr != nil {
-				return blobErr
+	pkg, pkgErr := configuredPackage()
+	if pkgErr != nil {
+		return pkgErr
+	}
+	info, statErr := os.Stat(filepath.Join(dir, filepath.FromSlash(pkg)))
+	world.EvidencePackage = statErr == nil && info.IsDir()
+	world.DBWired = packageWired(dir, pkg)
+	mut, mutErr := configuredMutation()
+	if mutErr != nil {
+		return mutErr
+	}
+	defDir := strings.TrimSpace(os.Getenv("FACTORY_DEFINITION"))
+	goal := ""
+	if defDir != "" {
+		factory, loadFactoryErr := loadFactory(defDir)
+		if loadFactoryErr != nil {
+			return loadFactoryErr
+		}
+		if factory.Budget != nil {
+			world.CallCapCents = factory.Budget.CeilingCents
+		}
+		tree, pin, blobs, loadErr := LoadTree(dir, factory)
+		if loadErr == nil {
+			world.Tree = &tree
+			world.CheckoutHead = pin
+			world.BlobGot = blobs
+			if raw := strings.TrimSpace(os.Getenv("ROLE_BLOBS")); raw != "" {
+				want, blobErr := primaryBlobs(raw)
+				if blobErr != nil {
+					return blobErr
+				}
+				world.BlobWant = want
 			}
-			world.BlobWant = want
 		}
-		pkg, pkgErr := configuredPackage()
-		if pkgErr != nil {
-			return pkgErr
-		}
-		info, statErr := os.Stat(filepath.Join(dir, filepath.FromSlash(pkg)))
-		world.EvidencePackage = statErr == nil && info.IsDir()
-		world.DBWired = packageWired(dir, pkg)
-		mut, mutErr := configuredMutation()
-		if mutErr != nil {
-			return mutErr
-		}
-		goal, _ := LoadGoal()
-		world.MutationOK = harness.EvidenceMutationPath(mut) == nil && mut != "" && strings.Contains(goal, "FACTORY_EVIDENCE_MUTATION")
+		goal, _ = loadGoalFile(defDir)
+	}
+	pathOK := harness.EvidenceMutationPath(mut) == nil && mut != ""
+	if defDir == "" {
+		world.MutationOK = pathOK
+	} else {
+		world.MutationOK = pathOK && strings.Contains(goal, "FACTORY_EVIDENCE_MUTATION")
 	}
 	return nil
 }

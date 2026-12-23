@@ -11,8 +11,9 @@
 # the file-command files stored there.
 # The publish job holds the App key, fetches the pin through its
 # credential helper, and runs no seat. There is no job-level permissions
-# block. Repo names, ref prefixes, and pins are read from the two
-# definition directories. This file does not embed a repo name.
+# block. Repo names, ref prefixes, pins, and budget ceilings are read
+# from the two definition directories. This file does not embed a repo
+# name or a ceiling.
 name: conformance-live
 
 on:
@@ -43,6 +44,14 @@ on:
         type: string
       role_blobs:
         description: '{"primary":{path:blob},"second":{path:blob}} for the two pin files'
+        required: true
+        type: string
+      request_ceiling:
+        description: Run request ceilingCents for the first definition
+        required: true
+        type: string
+      second_request_ceiling:
+        description: Run request ceilingCents for the second definition
         required: true
         type: string
 
@@ -305,6 +314,8 @@ jobs:
           FACTORY_SECOND_ROLE_SOURCE: ${{ runner.temp }}/role-src-2
           FACTORY_DEFINITION: ${{ inputs.definition }}
           FACTORY_SECOND_DEFINITION: ${{ inputs.second_definition }}
+          FACTORY_REQUEST_CEILING_CENTS: ${{ inputs.request_ceiling }}
+          FACTORY_SECOND_REQUEST_CEILING_CENTS: ${{ inputs.second_request_ceiling }}
           FACTORY_CHAIN_OUT: ${{ runner.temp }}/chain-out
           FACTORY_S3_ENDPOINT: http://127.0.0.1:9000
           FACTORY_S3_BUCKET: factory
