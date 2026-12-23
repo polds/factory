@@ -93,6 +93,9 @@ type Config struct {
 	DefinitionGitInterval      time.Duration
 	// DefinitionGitCloner overrides the git cloner. Tests set it.
 	DefinitionGitCloner defsync.Cloner
+	// RoleGitCloner fetches one role-repo commit into the per-factory cache.
+	// Nil clones with git. Tests set it.
+	RoleGitCloner defsync.Cloner
 
 	// M4 ingress and outbound. Empty secrets leave that integration off.
 	// GitHubTokenMode is app or pat. pat is the default so a planted

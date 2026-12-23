@@ -525,6 +525,13 @@ func (s *Server) attestIfCommit(ctx context.Context, factoryID, invocationID str
 	}
 	dir := roleCacheDir(factoryID, tree.SourceCommit)
 	if dir == "" {
+		if err := s.fillRoleCache(ctx, factoryID, tree.SourceCommit); err != nil {
+			s.logRoleCacheFill(factoryID, tree.SourceCommit, err)
+			return errors.New("attest: absent object")
+		}
+		dir = roleCacheDir(factoryID, tree.SourceCommit)
+	}
+	if dir == "" {
 		return errors.New("attest: absent object")
 	}
 	return definition.AttestRoleSource(ctx, dir, tree.SourceCommit, tree, layout)

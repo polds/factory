@@ -455,6 +455,10 @@ func (h *handler) writeNativeErr(w http.ResponseWriter, err error) {
 		writeProblemReason(w, http.StatusConflict, "spawn_denied")
 	case errors.Is(err, ErrNativeBudget):
 		writeProblemReason(w, http.StatusConflict, "budget_exceeded")
+	case errors.Is(err, ErrCeilingExceedsCap):
+		writeProblem(w, http.StatusUnprocessableEntity, "ceiling exceeds factory cap")
+	case errors.Is(err, ErrForbidden):
+		writeProblem(w, http.StatusForbidden, "forbidden")
 	case errors.Is(err, ErrNativeNoResurrect):
 		writeProblemReason(w, http.StatusConflict, "cancelled_no_resurrect")
 	default:

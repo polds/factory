@@ -47,6 +47,8 @@ var (
 	ErrClaimFenced = errors.New("claim_fenced")
 	// ErrInputInvalid means a native body, cursor, limit, or identity is outside the contract.
 	ErrInputInvalid = errors.New("input_invalid")
+	// ErrScopeForbidden means a reserve named a scope owned by another invocation or factory.
+	ErrScopeForbidden = errors.New("scope_forbidden")
 	// ErrPrincipalRejected means the ack principal does not match the durable apply.
 	ErrPrincipalRejected = errors.New("principal_rejected")
 	// ErrNotApplied means AckDelivery ran before a durable apply of that message.

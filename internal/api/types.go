@@ -20,6 +20,10 @@ var (
 	ErrConflict = errors.New("conflict")
 	// ErrUnauthorized means IngestEvents rejected the run bearer.
 	ErrUnauthorized = errors.New("unauthorized")
+	// ErrCeilingExceedsCap means the request ceiling is above the factory budget cap.
+	ErrCeilingExceedsCap = errors.New("ceiling exceeds factory cap")
+	// ErrForbidden means the caller named a resource owned by another invocation or factory.
+	ErrForbidden = errors.New("forbidden")
 )
 
 // EventIndexHeader is the ingest batch's first event index.
