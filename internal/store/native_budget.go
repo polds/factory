@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -64,7 +65,13 @@ func reserveTx(ctx context.Context, tx pgx.Tx, in ReserveInput) (Reservation, er
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return Reservation{}, err
 	}
+	if err := rejectForeignScopesTx(ctx, tx, in); err != nil {
+		return Reservation{}, err
+	}
 	if err := ensureScopesTx(ctx, tx, in); err != nil {
+		return Reservation{}, err
+	}
+	if err := rejectForeignScopeRowsTx(ctx, tx, in); err != nil {
 		return Reservation{}, err
 	}
 	accounts, err := lockScopesTx(ctx, tx, in.ScopeIDs)
@@ -501,6 +508,65 @@ func (s *Store) readScope(ctx context.Context, scopeID string) (scopeAccount, er
 		return scopeAccount{}, ErrNotFound
 	}
 	return accounts[0], nil
+}
+
+// rejectForeignScopesTx refuses a reserve whose scope id belongs to another
+// invocation or factory. It does not insert, lock, or update those rows.
+func rejectForeignScopesTx(ctx context.Context, tx pgx.Tx, in ReserveInput) error {
+	var factoryID string
+	err := tx.QueryRow(ctx, `SELECT factory_id FROM invocations WHERE id = $1`, in.InvocationID).Scan(&factoryID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	for _, id := range in.ScopeIDs {
+		if !scopeOwnedBy(id, factoryID, in.InvocationID) {
+			return fmt.Errorf("%w: scope %s", ErrScopeForbidden, id)
+		}
+	}
+	return nil
+}
+
+// rejectForeignScopeRowsTx re-checks stored invocation ownership after insert.
+// The read does not take FOR UPDATE, so a foreign row is never locked.
+func rejectForeignScopeRowsTx(ctx context.Context, tx pgx.Tx, in ReserveInput) error {
+	for _, id := range in.ScopeIDs {
+		var owner string
+		err := tx.QueryRow(ctx, `SELECT invocation_id FROM budget_scopes WHERE scope_id = $1`, id).Scan(&owner)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: scope %s", ErrNotFound, id)
+		}
+		if err != nil {
+			return err
+		}
+		if owner != in.InvocationID {
+			return fmt.Errorf("%w: scope %s", ErrScopeForbidden, id)
+		}
+	}
+	return nil
+}
+
+func scopeOwnedBy(scopeID, factoryID, invocationID string) bool {
+	switch {
+	case strings.HasPrefix(scopeID, "factory:"):
+		rest := strings.TrimPrefix(scopeID, "factory:")
+		fac, inv, ok := strings.Cut(rest, ":")
+		return ok && fac == factoryID && inv == invocationID && factoryID != "" && invocationID != ""
+	case strings.HasPrefix(scopeID, "invocation:"):
+		return strings.TrimPrefix(scopeID, "invocation:") == invocationID && invocationID != ""
+	case strings.HasPrefix(scopeID, "lead:"):
+		rest := strings.TrimPrefix(scopeID, "lead:")
+		inv, lead, ok := strings.Cut(rest, ":")
+		return ok && inv == invocationID && lead != ""
+	case strings.HasPrefix(scopeID, "agent:"):
+		rest := strings.TrimPrefix(scopeID, "agent:")
+		inv, agent, ok := strings.Cut(rest, ":")
+		return ok && inv == invocationID && agent != ""
+	default:
+		return false
+	}
 }
 
 func ensureScopesTx(ctx context.Context, tx pgx.Tx, in ReserveInput) error {

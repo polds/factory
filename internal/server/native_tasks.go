@@ -373,6 +373,8 @@ func nativeStoreErr(err error) error {
 		return api.ErrNativeBudget
 	case errors.Is(err, store.ErrNoResurrect):
 		return api.ErrNativeNoResurrect
+	case errors.Is(err, store.ErrScopeForbidden):
+		return api.ErrForbidden
 	default:
 		return err
 	}

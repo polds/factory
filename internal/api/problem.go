@@ -68,6 +68,11 @@ func (h *handler) writeBackendErr(w http.ResponseWriter, err error) {
 		writeProblem(w, http.StatusConflict, "run is terminal")
 	case errors.Is(err, ErrUnauthorized):
 		writeProblem(w, http.StatusUnauthorized, "unauthorized")
+	case errors.Is(err, ErrCeilingExceedsCap):
+		// 422: the body is well-formed, and the factory cap refuses the ceiling.
+		writeProblem(w, http.StatusUnprocessableEntity, "ceiling exceeds factory cap")
+	case errors.Is(err, ErrForbidden):
+		writeProblem(w, http.StatusForbidden, "forbidden")
 	default:
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 	}

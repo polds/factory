@@ -370,7 +370,7 @@ func (s *Server) freezeOpen(ctx context.Context, factoryID, invocationID string,
 		return errors.New("server: factory ceiling is empty")
 	}
 	if contract.HasCeiling && req.CeilingCents > contract.CeilingCents {
-		return errors.New("server: ceiling exceeds factory cap")
+		return api.ErrCeilingExceedsCap
 	}
 	existing, err := s.store.FrozenRun(ctx, invocationID)
 	if err != nil {

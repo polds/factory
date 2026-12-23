@@ -677,8 +677,8 @@
       "fieldPath": "taskId,assignee,blockerIds,activationId,executionId",
       "baseline": {
         "file": "internal/store/types.go",
-        "start": 730,
-        "end": 743,
+        "start": 732,
+        "end": 745,
         "anchor": "ActivationID"
       },
       "decision": "Task, assignee, blockers, activation, and execution are distinct identities.",
@@ -1127,8 +1127,8 @@
       "fieldPath": "callId,attemptId",
       "baseline": {
         "file": "internal/store/native_budget.go",
-        "start": 119,
-        "end": 119,
+        "start": 126,
+        "end": 126,
         "anchor": "call_id, attempt_id"
       },
       "decision": "RunUsage adds CostCents for every usage event and does not dedup by call and attempt. The contract counts integer cents once per call and attempt, including a failed attempt.",
@@ -1163,8 +1163,8 @@
       "fieldPath": "reservation",
       "baseline": {
         "file": "internal/store/native_budget.go",
-        "start": 46,
-        "end": 46,
+        "start": 47,
+        "end": 47,
         "anchor": "partialOnFailure"
       },
       "decision": "Ancestor reservation is one transaction with scope rows locked in scope id order.",
@@ -1181,8 +1181,8 @@
       "fieldPath": "ceilingCents",
       "baseline": {
         "file": "internal/store/native_budget.go",
-        "start": 526,
-        "end": 526,
+        "start": 592,
+        "end": 592,
         "anchor": "lockScopesTx"
       },
       "decision": "Two concurrent reservations that would pass a 2500 cent ceiling cannot both commit.",
@@ -1217,8 +1217,8 @@
       "fieldPath": "usageDeadline",
       "baseline": {
         "file": "internal/store/native_budget.go",
-        "start": 359,
-        "end": 359,
+        "start": 366,
+        "end": 366,
         "anchor": "usage deadline"
       },
       "decision": "Missing usage after the deadline admits no new spend. The overshoot bound is the outstanding reservation.",
@@ -1253,8 +1253,8 @@
       "fieldPath": "quarantinedCents",
       "baseline": {
         "file": "internal/store/native_budget.go",
-        "start": 120,
-        "end": 120,
+        "start": 127,
+        "end": 127,
         "anchor": "quarantine"
       },
       "decision": "A late charge above its reservation is quarantined, the scope pauses, and spent stays at the reservation.",
@@ -1305,8 +1305,8 @@
       "fieldPath": "ceilingCents,audit",
       "baseline": {
         "file": "internal/store/native_budget.go",
-        "start": 413,
-        "end": 413,
+        "start": 418,
+        "end": 418,
         "anchor": "AuthorizeCeiling"
       },
       "decision": "An authorized ceiling override commits an audit row and changes the ceiling only. It spends nothing.",

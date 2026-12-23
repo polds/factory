@@ -184,6 +184,9 @@ func (s *Server) rememberLoaded(ctx context.Context, tree *definition.Tree, fac 
 	// The default snapshot follows the apply so a single-factory process
 	// still sees the tree it just published. Other factories stay in loadedBy.
 	s.loaded = next
+	s.mu.Unlock()
+	s.prefetchRoleCache(ctx, fac.ID, dir)
+	s.mu.Lock()
 	// Seed only the definition id and generation this apply wrote. A later
 	// read can observe another replica's commit and would label this older
 	// tree as that newer row.
