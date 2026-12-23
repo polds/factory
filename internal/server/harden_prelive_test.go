@@ -170,6 +170,150 @@ func TestReserveRejectsForeignScopeIDs(t *testing.T) {
 	}
 }
 
+func TestReserveReplayRejectsForeignScopeIDs(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Skip("FACTORY_TEST_DATABASE_URL unset")
+	}
+	env := boot(t, bootOpts{definition: func(t *testing.T) string {
+		return writeBundleDefinition(t, "")
+	}})
+	ctx := context.Background()
+	fac, err := env.srv.factory(ctx, "pipe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := nativeInvocation(t, env, fac.ID, "", "native:harden:replay-owner")
+	caller := nativeInvocation(t, env, fac.ID, "", "native:harden:replay-caller")
+	if _, err := env.srv.ReserveNative(ctx, "pipe", caller, api.NativeReserveRequest{
+		IdempotencyKey: "replay-key", Cents: 10, ScopeIDs: []string{"invocation:" + caller}, CeilingCents: 2500,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ownerScope := "invocation:" + owner
+	if _, err := env.srv.ReserveNative(ctx, "pipe", owner, api.NativeReserveRequest{
+		IdempotencyKey: "owner-hold", Cents: 10, ScopeIDs: []string{ownerScope}, CeilingCents: 2500,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := scopeReserved(t, env, ownerScope)
+	_, err = env.srv.ReserveNative(ctx, "pipe", caller, api.NativeReserveRequest{
+		IdempotencyKey: "replay-key", Cents: 10, ScopeIDs: []string{ownerScope}, CeilingCents: 2500,
+	})
+	if err == nil {
+		t.Fatal("replay with foreign scopeIds accepted")
+	}
+	if scopeReserved(t, env, ownerScope) != before {
+		t.Fatal("replay mutated the foreign scope")
+	}
+	status, raw := env.authed(t, http.MethodPost, "/api/v1/factory/pipe/invocations/"+caller+"/budget/reserve",
+		`{"idempotencyKey":"replay-key","cents":10,"ceilingCents":2500,"scopeIds":["`+ownerScope+`"]}`)
+	if status != http.StatusForbidden {
+		t.Fatalf("replay foreign reserve status %d body %s", status, raw)
+	}
+	if scopeReserved(t, env, ownerScope) != before {
+		t.Fatal("replay HTTP mutated the foreign scope")
+	}
+}
+
+func TestReserveRejectsCrossFactoryScopeIDs(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Skip("FACTORY_TEST_DATABASE_URL unset")
+	}
+	env := boot(t, bootOpts{definition: func(t *testing.T) string {
+		return writeBundleDefinition(t, "")
+	}})
+	ctx := context.Background()
+	fac, err := env.srv.factory(ctx, "pipe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := nativeInvocation(t, env, fac.ID, "", "native:harden:cross-caller")
+	if _, err := env.raw.Exec(ctx, `
+		INSERT INTO factories (id, name, alias, schema_version, definition_source)
+		SELECT $1, $2, '', schema_version, definition_source FROM factories WHERE id = $3`,
+		"fac_harden_other", "harden-other", fac.ID); err != nil {
+		t.Fatal(err)
+	}
+	otherInv := nativeInvocation(t, env, "fac_harden_other", "", "native:harden:cross-other")
+	otherScope := "factory:fac_harden_other:" + otherInv
+	if _, err := env.srv.ReserveNative(ctx, "harden-other", otherInv, api.NativeReserveRequest{
+		IdempotencyKey: "other-hold", Cents: 12, ScopeIDs: []string{otherScope}, CeilingCents: 2500,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := scopeReserved(t, env, otherScope)
+	status, raw := env.authed(t, http.MethodPost, "/api/v1/factory/pipe/invocations/"+caller+"/budget/reserve",
+		`{"idempotencyKey":"cross-http","cents":10,"ceilingCents":2500,"scopeIds":["`+otherScope+`"]}`)
+	if status != http.StatusForbidden {
+		t.Fatalf("cross-factory reserve status %d body %s", status, raw)
+	}
+	if scopeReserved(t, env, otherScope) != before {
+		t.Fatal("cross-factory HTTP reserve mutated the foreign scope")
+	}
+}
+
+func TestAttestMissLazyFillsRoleCache(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_DATABASE_URL") == "" {
+		t.Skip("FACTORY_TEST_DATABASE_URL unset")
+	}
+	rootDir, _, pins := loadBundle(t)
+	commitRoleSource(t, rootDir)
+	commit := strings.TrimSpace(gitServer(t, rootDir, "rev-parse", "HEAD"))
+	env := boot(t, bootOpts{
+		definition: func(t *testing.T) string {
+			return writeBundleDefinition(t, "")
+		},
+		configure: func(cfg *Config) {
+			cfg.RoleGitCloner = localRoleCloner{dir: rootDir}
+		},
+	})
+	ctx := context.Background()
+	fac, agentID, itemID, invocationID := nativeLeaseFixture(t, env, "pipe", "native:harden:lazy-fill", store.StagePlanning)
+	prepareBundleGoal(t, env, fac.ID, invocationID, itemID)
+	roleCacheMu.Lock()
+	delete(roleCache, fac.ID+"\x00"+strings.ToLower(commit))
+	roleCacheMu.Unlock()
+	if got := roleCacheDir(fac.ID, commit); got != "" {
+		t.Fatal("cache was not empty before attest")
+	}
+	tree := loadBundleTree(t, rootDir, pins)
+	tree.SourceCommit = commit
+	opened, err := env.srv.OpenNativeTree(ctx, "pipe", invocationID, apiTree(tree, agentID, itemID))
+	if err != nil || opened.RootTaskID == "" {
+		t.Fatalf("lazy fill open: %v", err)
+	}
+	if got := roleCacheDir(fac.ID, commit); got == "" {
+		t.Fatal("attest miss did not populate the role cache")
+	}
+}
+
+func TestCloneRoleGitFetchesLocalCommit(t *testing.T) {
+	src := t.TempDir()
+	gitServer(t, src, "init")
+	gitServer(t, src, "config", "user.email", "t@example.com")
+	gitServer(t, src, "config", "user.name", "t")
+	if err := os.WriteFile(filepath.Join(src, "ROLE.md"), []byte("seat\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitServer(t, src, "add", "ROLE.md")
+	gitServer(t, src, "commit", "-m", "roles")
+	commit := strings.TrimSpace(gitServer(t, src, "rev-parse", "HEAD"))
+	bare := t.TempDir()
+	gitServer(t, src, "clone", "--bare", src, bare)
+	dest := t.TempDir()
+	sha, err := cloneRoleGit(context.Background(), bare, commit, dest, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.EqualFold(sha, commit) {
+		t.Fatalf("cloned %s want %s", sha, commit)
+	}
+	body, err := os.ReadFile(filepath.Join(dest, "ROLE.md"))
+	if err != nil || string(body) != "seat\n" {
+		t.Fatalf("checkout %q %v", body, err)
+	}
+}
+
 func writeRolePins(t *testing.T, dir, commit string) {
 	t.Helper()
 	raw, err := json.Marshal(map[string]string{"commit": commit})

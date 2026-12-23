@@ -55,12 +55,61 @@ func TestReserveNativeRejectsForeignScopeIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherInv := insertNativeInvocation(t, h, otherFactory, "scope-other")
+	otherScope := "factory:" + otherFactory + ":" + otherInv
+	if _, err := coordination.ReserveAncestors(ctx, h.st, store.ReserveInput{
+		InvocationID: otherInv, IdempotencyKey: "other-hold", Cents: 15,
+		ScopeIDs: []string{otherScope}, CeilingCents: 2500,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	otherBefore := scopeReservedCents(t, h, otherScope)
 	_, err = coordination.ReserveAncestors(ctx, h.st, store.ReserveInput{
 		InvocationID: callerInv, IdempotencyKey: "cross-factory", Cents: 10,
-		ScopeIDs: []string{"factory:" + otherFactory + ":" + otherInv}, CeilingCents: 2500,
+		ScopeIDs: []string{otherScope}, CeilingCents: 2500,
 	})
 	if err == nil {
 		t.Fatal("cross-factory scopeIds accepted")
+	}
+	if !errors.Is(err, store.ErrScopeForbidden) {
+		t.Fatalf("cross-factory scope err %v", err)
+	}
+	if got := scopeReservedCents(t, h, otherScope); got != otherBefore {
+		t.Fatalf("cross-factory scope reserved %d want %d", got, otherBefore)
+	}
+}
+
+func TestReserveReplayRejectsForeignScopeIDs(t *testing.T) {
+	h := newHarness(t, true)
+	ctx := context.Background()
+	factoryID, ownerInv, _, _ := openProof(t, h, "replay-owner", 1, 4, 2500)
+	callerInv := insertNativeInvocation(t, h, factoryID, "replay-caller")
+	owned := []string{"invocation:" + callerInv}
+	if _, err := coordination.ReserveAncestors(ctx, h.st, store.ReserveInput{
+		InvocationID: callerInv, IdempotencyKey: "replay-key", Cents: 10,
+		ScopeIDs: owned, CeilingCents: 2500,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ownerScope := "invocation:" + ownerInv
+	if _, err := coordination.ReserveAncestors(ctx, h.st, store.ReserveInput{
+		InvocationID: ownerInv, IdempotencyKey: "owner-hold", Cents: 20,
+		ScopeIDs: []string{ownerScope}, CeilingCents: 2500,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := scopeReservedCents(t, h, ownerScope)
+	_, err := coordination.ReserveAncestors(ctx, h.st, store.ReserveInput{
+		InvocationID: callerInv, IdempotencyKey: "replay-key", Cents: 10,
+		ScopeIDs: []string{ownerScope}, CeilingCents: 2500,
+	})
+	if err == nil {
+		t.Fatal("replay with foreign scopeIds accepted")
+	}
+	if !errors.Is(err, store.ErrScopeForbidden) {
+		t.Fatalf("replay foreign scope err %v", err)
+	}
+	if got := scopeReservedCents(t, h, ownerScope); got != before {
+		t.Fatalf("replay mutated foreign scope reserved %d want %d", got, before)
 	}
 }
 

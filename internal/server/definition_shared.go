@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/polds/factory/internal/api"
 	"github.com/polds/factory/internal/definition"
@@ -185,7 +186,9 @@ func (s *Server) rememberLoaded(ctx context.Context, tree *definition.Tree, fac 
 	// still sees the tree it just published. Other factories stay in loadedBy.
 	s.loaded = next
 	s.mu.Unlock()
-	s.prefetchRoleCache(ctx, fac.ID, dir)
+	prefetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	s.prefetchRoleCache(prefetchCtx, fac.ID, dir)
+	cancel()
 	s.mu.Lock()
 	// Seed only the definition id and generation this apply wrote. A later
 	// read can observe another replica's commit and would label this older

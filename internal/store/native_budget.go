@@ -59,14 +59,18 @@ func reserveTx(ctx context.Context, tx pgx.Tx, in ReserveInput) (Reservation, er
 		SELECT id, cents, state FROM budget_reservations
 		WHERE invocation_id = $1 AND idempotency_key = $2`,
 		in.InvocationID, in.IdempotencyKey).Scan(&existingID, &existingCents, &existingState)
-	if err == nil {
-		return Reservation{ID: existingID, InvocationID: in.InvocationID, Cents: existingCents, State: existingState, ScopeIDs: in.ScopeIDs, Replay: true}, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	replay := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Reservation{}, err
 	}
 	if err := rejectForeignScopesTx(ctx, tx, in); err != nil {
 		return Reservation{}, err
+	}
+	if replay {
+		if err := rejectForeignScopeRowsTx(ctx, tx, in); err != nil {
+			return Reservation{}, err
+		}
+		return Reservation{ID: existingID, InvocationID: in.InvocationID, Cents: existingCents, State: existingState, ScopeIDs: in.ScopeIDs, Replay: true}, nil
 	}
 	if err := ensureScopesTx(ctx, tx, in); err != nil {
 		return Reservation{}, err
