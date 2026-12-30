@@ -245,7 +245,7 @@ jobs:
           export FACTORY_ROLE_SOURCE="${RUNNER_TEMP}/role-src-2"
           go run ./e2e/conformance/cmd/conform fetch-pin
           chmod 0700 "${RUNNER_TEMP}"
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: conformance-preflight
           path: ${{ runner.temp }}/preflight-in
@@ -398,7 +398,7 @@ jobs:
           set -euo pipefail
           go run ./e2e/conformance/cmd/conform read-defs \
             "${DEFINITION}" "${SECOND_DEFINITION}" >> "${GITHUB_ENV}"
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: conformance-chain-out
           path: ${{ runner.temp }}/chain-out
