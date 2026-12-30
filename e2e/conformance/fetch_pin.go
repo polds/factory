@@ -19,7 +19,7 @@ func credentialGitArgs(helper string, args ...string) []string {
 	return append(prefix, args...)
 }
 
-// FetchPin mints a dreaming-only contents:read installation token, fetches
+// FetchPin mints a contents:read installation token, fetches
 // exactly the pin, and revokes the token before returning. Revocation failure
 // fails the step even when the fetch succeeded. The token is not written to
 // the environment or to git config.
@@ -96,7 +96,7 @@ func fetchPinWithHelper(ctx context.Context, dest, pin, helper string) error {
 	if out, err := init.CombinedOutput(); err != nil {
 		return fmt.Errorf("git init: %s", strings.TrimSpace(string(out)))
 	}
-	remote, err := dreamingGitRemote()
+	remote, err := roleGitRemote()
 	if err != nil {
 		return err
 	}

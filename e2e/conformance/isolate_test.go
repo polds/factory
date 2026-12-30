@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -70,6 +71,8 @@ func TestExampleDefinitions(t *testing.T) {
 		"SECOND_REF_PREFIX=" + right.Publish.RefPrefix,
 		"PRIMARY_PIN=" + leftPins.Commit,
 		"SECOND_PIN=" + rightPins.Commit,
+		"PRIMARY_CEILING_CENTS=" + strconv.FormatInt(left.Budget.CeilingCents, 10),
+		"SECOND_CEILING_CENTS=" + strconv.FormatInt(right.Budget.CeilingCents, 10),
 	} {
 		if !strings.Contains(text, want+"\n") {
 			t.Fatalf("missing %s in %s", want, text)
@@ -186,6 +189,13 @@ func TestWidgetIsolation(t *testing.T) {
 	if backend.reserves != 0 {
 		t.Fatal("cross reserve reached the handler")
 	}
+	status, body = isoDo(t, srv, "widget-key", http.MethodPost, "/api/v1/factory/fac_widget/invocations/inv_widget/budget/reserve", `{"idempotencyKey":"own","cents":15,"ceilingCents":900}`)
+	if status != http.StatusOK {
+		t.Fatalf("own reserve %d %s", status, body)
+	}
+	if backend.widgetReserved != 15 || backend.widgetSpent != 15 || backend.dreamReserved != 0 || backend.dreamSpent != 0 {
+		t.Fatalf("caps widget reserved %d spent %d dream reserved %d spent %d", backend.widgetReserved, backend.widgetSpent, backend.dreamReserved, backend.dreamSpent)
+	}
 
 	swapped := filepath.Join(t.TempDir(), "widget")
 	if err := copyDir(widgetDir, swapped); err != nil {
@@ -251,6 +261,8 @@ type isoBackend struct {
 	dream, widget                    definition.Factory
 	starts, schedules, applies, puts int
 	decides, replays, reserves       int
+	widgetReserved, widgetSpent      int64
+	dreamReserved, dreamSpent        int64
 }
 
 func newIsoBackend(dream, widget definition.Factory) *isoBackend {
@@ -436,9 +448,17 @@ func (b *isoBackend) RunByExternalReference(context.Context, string, string) (ap
 	return api.ExternalRun{Provider: "github", ExternalRef: "dream-ref", Run: &api.Run{ID: "run_dream", FactoryID: "fac_dream", Title: b.dream.Publish.IssueKey}}, nil
 }
 
-func (b *isoBackend) ReserveNative(context.Context, string, string, api.NativeReserveRequest) (api.NativeReservation, error) {
+func (b *isoBackend) ReserveNative(_ context.Context, factoryUID, _ string, req api.NativeReserveRequest) (api.NativeReservation, error) {
 	b.reserves++
-	return api.NativeReservation{ID: "hold"}, nil
+	switch factoryUID {
+	case "fac_widget":
+		b.widgetReserved += req.Cents
+		b.widgetSpent += req.Cents
+	case "fac_dream":
+		b.dreamReserved += req.Cents
+		b.dreamSpent += req.Cents
+	}
+	return api.NativeReservation{ID: "hold", Cents: req.Cents}, nil
 }
 
 func (b *isoBackend) OpenNativeTree(context.Context, string, string, api.NativeTreeRequest) (api.NativeTreeOpened, error) {

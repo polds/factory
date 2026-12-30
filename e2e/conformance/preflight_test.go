@@ -11,6 +11,10 @@ import (
 	"github.com/polds/factory/internal/modelinfo"
 )
 
+// ModelID is the offline catalog id used by tests. The live driver does not
+// fall back to it.
+const ModelID = "nous/claude-sonnet-5.5"
+
 func TestOfflineMatrix(t *testing.T) {
 	if err := RunOffline(context.Background(), ""); err != nil {
 		t.Fatal(err)
