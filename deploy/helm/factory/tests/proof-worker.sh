@@ -2,7 +2,7 @@
 # Locked worker render. securityProfile locked fails if setupCommand or
 # teardownCommand is set. Absent commands leave both keys out of the config.
 # A worker with no profile still renders a configured command.
-# workers[].proof is not a chart field. The registry stays ghcr.io/acme.
+# workers[].proof is not a chart field. The published registry is ghcr.io/polds.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -26,8 +26,12 @@ locked_config() {
   '
 }
 
-echo "registry stays ghcr.io/acme"
-render | grep -q 'ghcr.io/acme'
+echo "registry is ghcr.io/polds"
+render | grep -q 'ghcr.io/polds'
+if render | grep -q 'ghcr.io/acme'; then
+  echo "ghcr.io/acme rendered" >&2
+  exit 1
+fi
 if render | grep -q 'workers\[\]\.proof\|proof: true\|worker_id: "proof-worker"'; then
   echo "workers[].proof is still rendered" >&2
   exit 1
@@ -130,7 +134,11 @@ if printf '%s\n' "${locked_after}" | grep -Eq 'setup_command:|teardown_command:'
   echo "legacy setup leaked into the locked worker" >&2
   exit 1
 fi
-if ! printf '%s\n' "${legacy}" | grep -q 'ghcr.io/acme'; then
+if printf '%s\n' "${legacy}" | grep -q 'ghcr.io/acme'; then
+  echo "ghcr.io/acme rendered" >&2
+  exit 1
+fi
+if ! printf '%s\n' "${legacy}" | grep -q 'ghcr.io/polds'; then
   echo "registry changed" >&2
   exit 1
 fi

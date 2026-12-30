@@ -280,12 +280,23 @@ func TestQEMUImagePinRepo(t *testing.T) {
 	if len(res.Errs) != 0 {
 		t.Fatalf("errs: %s", strings.Join(res.Errs, "\n"))
 	}
-	if len(res.Pins) != 1 {
-		t.Fatalf("pins: %+v", res.Pins)
+	if len(res.Pins) == 0 {
+		t.Fatal("no pins")
 	}
-	pin := res.Pins[0]
-	if pin.File != ".github/workflows/ci.yml" {
-		t.Fatalf("file: %s", pin.File)
+	var pin qemuPin
+	sawCI := false
+	for _, got := range res.Pins {
+		if got.File != ".github/workflows/ci.yml" {
+			continue
+		}
+		if sawCI {
+			t.Fatalf("ci.yml pin twice: %+v", got)
+		}
+		pin = got
+		sawCI = true
+	}
+	if !sawCI {
+		t.Fatalf("ci.yml pin missing: %+v", res.Pins)
 	}
 	body, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(pin.File)))
 	if err != nil {
@@ -295,6 +306,24 @@ func TestQEMUImagePinRepo(t *testing.T) {
 	lines := strings.Split(text, "\n")
 	if !strings.Contains(lineAt(lines, pin.Line), pin.Image) {
 		t.Fatalf("line %d is not the direct with.image value:\n%s", pin.Line, lineAt(lines, pin.Line))
+	}
+	// Another workflow may repeat the image parsed from ci.yml. A different
+	// tag or digest still fails. The digest itself stays out of this file.
+	for _, got := range res.Pins {
+		if got.Image != pin.Image {
+			t.Fatalf("pin %s:%d image %s is not the ci.yml pin %s", got.File, got.Line, got.Image, pin.Image)
+		}
+		if got.File == pin.File && got.Line == pin.Line {
+			continue
+		}
+		other, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(got.File)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherLines := strings.Split(strings.ReplaceAll(string(other), "\r\n", "\n"), "\n")
+		if !strings.Contains(lineAt(otherLines, got.Line), got.Image) {
+			t.Fatalf("line %d is not the direct with.image value:\n%s", got.Line, lineAt(otherLines, got.Line))
+		}
 	}
 	at := strings.LastIndex(pin.Image, "@sha256:")
 	if at < 0 || at+len("@sha256:") >= len(pin.Image) {
